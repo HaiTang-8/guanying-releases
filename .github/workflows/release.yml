@@ -1,7 +1,8 @@
 name: Build and Release
 
 # 源码在私有仓库 HaiTang-8/video-player-client，本仓库只负责构建与发布。
-# 需要 secret：SOURCE_TOKEN（只读私有源码仓库的 PAT）、SPARKLE_PRIVATE_KEY、
+# 需要 secret：SOURCE_TOKEN（只读私有源码仓库的 PAT）、
+# environment release-signing（需人工批准）：UPDATE_SIGNING_KEY（更新包 Ed25519 私钥 PEM）、SPARKLE_PRIVATE_KEY（32 字节 seed 的 base64）、
 # SYMBOLS_S3_ENDPOINT / SYMBOLS_S3_REGION / SYMBOLS_S3_BUCKET / SYMBOLS_ACCESS_KEY_ID / SYMBOLS_SECRET_ACCESS_KEY（仅写私有符号存储）
 
 on:
@@ -246,18 +247,10 @@ jobs:
             --no-internet-enable \
             "guanying-macos-${{ needs.resolve.outputs.version }}.dmg" \
             "build/macos/Build/Products/Release/观影.app"
-      - name: Sign DMG with Sparkle EdDSA
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: |
-          echo "$SPARKLE_PRIVATE_KEY" | macos/Pods/Sparkle/bin/sign_update "guanying-macos-${{ needs.resolve.outputs.version }}.dmg" -f - > sparkle_signature.txt
-          cat sparkle_signature.txt
       - uses: actions/upload-artifact@v4
         with:
           name: macos-build
-          path: |
-            src/guanying-macos-${{ needs.resolve.outputs.version }}.dmg
-            src/sparkle_signature.txt
+          path: src/guanying-macos-${{ needs.resolve.outputs.version }}.dmg
 
   build-android:
     needs: resolve
@@ -485,8 +478,89 @@ jobs:
           name: ios-build
           path: src/media_player-ios.ipa
 
+  # 私钥只在这个需要人工批准的 job 中可用；签名格式见客户端 lib/core/security/update_signature.dart
+  sign-updates:
+    needs: [resolve, build-windows, build-macos, build-android]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      UPDATE_SIGNING_KID: "2026a"
+      UPDATE_PUBLIC_KEY: "x+9kC1ndqDSash26Fa77VCIYJIFhGMTzSj+1Fml8Vd0="
+      SPARKLE_PUBLIC_KEY: "nJLLjodVxxzBMKY5iFzZxID2YJU/KvUxm6g2elAzAsU="
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: "*-build"
+          merge-multiple: true
+      - name: Sign update packages
+        working-directory: artifacts
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/update.pem"
+          sparkle="$RUNNER_TEMP/sparkle.pem"
+          trap 'shred -u "$key" "$sparkle" 2>/dev/null || rm -f "$key" "$sparkle"' EXIT
+          for name in UPDATE_SIGNING_KEY SPARKLE_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::$name secret is missing in environment release-signing"; exit 1; }
+          done
+          pub() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | base64 -w0; }
+
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          [[ "$(pub "$key")" == "$UPDATE_PUBLIC_KEY" ]] || { echo "::error::UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY"; exit 1; }
+          for f in "guanying-windows-${VERSION}-setup.exe" guanying-android-armeabi-v7a.apk guanying-android-arm64-v8a.apk; do
+            [[ -f "$f" ]] || { echo "::error::$f not found"; exit 1; }
+            sha=$(sha256sum "$f" | awk '{print $1}')
+            printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$sha" > "$RUNNER_TEMP/msg"
+            sig=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/msg" | base64 -w0)
+            printf '%s.%s\n' "$UPDATE_SIGNING_KID" "$sig" > "$f.sig"
+            echo "Signed $f"
+          done
+
+          seed_len=$(printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d | wc -c)
+          if [[ "$seed_len" != 32 ]]; then
+            echo "::error::SPARKLE_PRIVATE_KEY decodes to $seed_len bytes, expected a 32-byte Ed25519 seed (generate_keys -x)"
+            exit 1
+          fi
+          { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d; } \
+            | openssl pkey -inform DER -out "$sparkle"
+          [[ "$(pub "$sparkle")" == "$SPARKLE_PUBLIC_KEY" ]] || { echo "::error::SPARKLE_PRIVATE_KEY does not match SUPublicEDKey"; exit 1; }
+          dmg="guanying-macos-${VERSION}.dmg"
+          [[ -f "$dmg" ]] || { echo "::error::$dmg not found"; exit 1; }
+          sig=$(openssl pkeyutl -sign -inkey "$sparkle" -rawin -in "$dmg" | base64 -w0)
+          printf 'sparkle:edSignature="%s" length="%s"\n' "$sig" "$(stat -c%s "$dmg")" > sparkle_signature.txt
+          cat sparkle_signature.txt
+      - name: Verify signatures with pinned public keys
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          pubpem() { { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$1" | base64 -d; } | openssl pkey -pubin -inform DER -out "$2"; }
+          pubpem "$UPDATE_PUBLIC_KEY" "$RUNNER_TEMP/update_pub.pem"
+          pubpem "$SPARKLE_PUBLIC_KEY" "$RUNNER_TEMP/sparkle_pub.pem"
+          [[ $(ls *.sig 2>/dev/null | wc -l) -eq 3 ]] || { echo "::error::expected 3 .sig files"; exit 1; }
+          for s in *.sig; do
+            f="${s%.sig}"
+            content=$(tr -d '[:space:]' < "$s")
+            [[ "${content%%.*}" == "$UPDATE_SIGNING_KID" ]] || { echo "::error::$s has unexpected kid"; exit 1; }
+            printf '%s' "${content#*.}" | base64 -d > "$RUNNER_TEMP/sig.bin"
+            printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$(sha256sum "$f" | awk '{print $1}')" > "$RUNNER_TEMP/msg"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update_pub.pem" -rawin -in "$RUNNER_TEMP/msg" -sigfile "$RUNNER_TEMP/sig.bin"
+          done
+          grep -o 'sparkle:edSignature="[^"]*"' sparkle_signature.txt | sed 's/sparkle:edSignature="//;s/"//' | base64 -d > "$RUNNER_TEMP/sparkle.bin"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/sparkle_pub.pem" -rawin -in "guanying-macos-${VERSION}.dmg" -sigfile "$RUNNER_TEMP/sparkle.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signatures
+          path: |
+            artifacts/*.sig
+            artifacts/sparkle_signature.txt
+
   release:
-    needs: [resolve, build-windows, build-macos, build-android, build-ios]
+    needs: [resolve, build-windows, build-macos, build-android, build-ios, sign-updates]
     if: needs.resolve.outputs.create_release == 'true'
     runs-on: ubuntu-latest
     permissions:
