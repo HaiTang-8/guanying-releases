@@ -104,6 +104,48 @@ jobs:
           ref: ${{ needs.resolve.outputs.ref }}
           token: ${{ secrets.SOURCE_TOKEN }}
           path: src
+      - name: Ensure unzip is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            echo "unzip already available: $(command -v unzip)"
+            exit 0
+          fi
+          seven_zip="/c/Program Files/7-Zip/7z.exe"
+          if [[ ! -x "$seven_zip" ]]; then
+            echo "::error::Neither unzip nor 7z.exe found on runner"
+            exit 1
+          fi
+          shim_dir_unix="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim_dir_unix"
+          printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'set -euo pipefail' \
+            'archive=""' \
+            'dest="."' \
+            'while [[ $# -gt 0 ]]; do' \
+            '  case "$1" in' \
+            '    -q|-o|-qo|-oq) shift ;;' \
+            '    -d) dest="$2"; shift 2 ;;' \
+            '    -d*) dest="${1#-d}"; shift ;;' \
+            '    -*) shift ;;' \
+            '    *) [[ -n "$archive" ]] || archive="$1"; shift ;;' \
+            '  esac' \
+            'done' \
+            '[[ -n "$archive" ]] || { echo "unzip shim: missing archive" >&2; exit 2; }' \
+            'mkdir -p "$dest"' \
+            '"/c/Program Files/7-Zip/7z.exe" x -y -bd "-o$(cygpath -w "$dest")" "$(cygpath -w "$archive")" >/dev/null' \
+            > "$shim_dir_unix/unzip"
+          chmod +x "$shim_dir_unix/unzip"
+          test_dir="$RUNNER_TEMP/unzip-self-test"
+          mkdir -p "$test_dir/in" "$test_dir/out"
+          printf 'ok' > "$test_dir/in/probe.txt"
+          "$seven_zip" a -tzip -y -bd "$(cygpath -w "$test_dir/probe.zip")" "$(cygpath -w "$test_dir/in/probe.txt")" >/dev/null
+          PATH="$shim_dir_unix:$PATH" unzip -q -o "$test_dir/probe.zip" -d "$test_dir/out"
+          [[ "$(cat "$test_dir/out/probe.txt")" == "ok" ]]
+          rm -rf "$test_dir"
+          cygpath -w "$shim_dir_unix" >> "$GITHUB_PATH"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version-file: src/.fvmrc
