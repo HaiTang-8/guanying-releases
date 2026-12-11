@@ -1,10 +1,10 @@
 {
   "license_lite": {
-    "version": "1.0.1",
-    "tag_name": "v1.0.1",
-    "commit": "f053eb1",
-    "published_at": "2026-12-08T07:29:04Z",
-    "changelog": "- feat(update): 新增管理台版本展示、检查更新接口与弹窗及部署镜像源配置\n- feat(license): 新增授权变更待同步标记 PendingSyncAt、/v1/licenses/sync 接口与管理台同步状态展示\n- fix(deploy): restore-check 缺少同名 sha256 文件时输出警告\n- feat(license): 售后运维闭环：分级角色令牌与审计、换绑锁与一键恢复、短票据、发卡回调幂等及灾备护栏\n- feat(license): 设备数风控阈值收紧为 max+2 并按服务器 7 天去重，gen-codes 支持 -max-devices\n- fix(wechat): 公众号接入校验时间戳与 nonce 防重放；verify.sh 管理接口探测改用 nc\n- feat(analytics): 新增运营数据看板、档位定价管理与服务器遥测统计\n- chore: 忽略 .DS_Store\n- feat(license): 公众号发放试用码，替代一键试用\n- feat(deploy): 公网验证通过后写入服务端构建授权配置"
+    "version": "1.0.2",
+    "tag_name": "v1.0.2",
+    "commit": "55da07e",
+    "published_at": "2026-12-11T17:07:36Z",
+    "changelog": "- feat(admin): 管理后台改版为可折叠侧栏布局并升级视觉样式"
   },
   "server": {
     "version": "1.0.75",
