@@ -161,7 +161,7 @@ jobs:
         shell: bash
         run: sed -i.bak 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock && rm pubspec.lock.bak
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build windows --release --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/windows --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }}
+      - run: flutter build windows --release --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/windows --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }} --dart-define=LICENSE_CLOUD_URL=${{ vars.LICENSE_CLOUD_URL }} --dart-define=APP_VERSION=${{ needs.resolve.outputs.version }}
       - name: Upload Windows symbols
         shell: bash
         env:
@@ -244,7 +244,7 @@ jobs:
         shell: bash
         run: sed -i.bak 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock && rm pubspec.lock.bak
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build macos --release --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/macos --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }}
+      - run: flutter build macos --release --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/macos --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }} --dart-define=LICENSE_CLOUD_URL=${{ vars.LICENSE_CLOUD_URL }} --dart-define=APP_VERSION=${{ needs.resolve.outputs.version }}
       - name: Upload macOS symbols
         shell: bash
         env:
@@ -378,7 +378,7 @@ jobs:
           printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > android/key.properties
 
-      - run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/android --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }}
+      - run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/android --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }} --dart-define=LICENSE_CLOUD_URL=${{ vars.LICENSE_CLOUD_URL }} --dart-define=APP_VERSION=${{ needs.resolve.outputs.version }}
 
       - name: Upload Android symbols
         shell: bash
@@ -477,7 +477,7 @@ jobs:
         shell: bash
         run: sed -i.bak 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock && rm pubspec.lock.bak
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build ios --release --no-codesign --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/ios --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }}
+      - run: flutter build ios --release --no-codesign --build-name=${{ needs.resolve.outputs.version }} --obfuscate --split-debug-info=build/symbols/ios --dart-define=LICENSE_PUBLIC_KEY=${{ vars.LICENSE_PUBLIC_KEY }} --dart-define=LICENSE_CLOUD_URL=${{ vars.LICENSE_CLOUD_URL }} --dart-define=APP_VERSION=${{ needs.resolve.outputs.version }}
       - name: Upload iOS symbols
         shell: bash
         env:
