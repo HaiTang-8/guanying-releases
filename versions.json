@@ -7,10 +7,10 @@
     "changelog": "- feat(admin): 管理后台改版为可折叠侧栏布局并升级视觉样式"
   },
   "server": {
-    "version": "1.0.75",
-    "tag_name": "v1.0.75",
-    "published_at": "2026-12-11T16:12:40Z",
-    "image": "zhaohaitang/media-server:1.0.75",
-    "changelog": "- feat(ai-tidy): 整理方案支持后台异步应用与进度/日志推送\n- feat(admin): 管理后台视觉改造\n- feat(admin): 列表与详情页新增统一刷新按钮并修正本地存储根路径字段"
+    "version": "1.0.76",
+    "tag_name": "v1.0.76",
+    "published_at": "2026-12-12T07:13:28Z",
+    "image": "zhaohaitang/media-server:1.0.76",
+    "changelog": "- feat(ai-tidy): 支持跳过媒体库同步选项并完善入库刮削与特别篇处理\n- feat(tvshow): 支持整剧与单季播放源分组管理及仅移库移除，管理后台新增播放源版本页"
   }
 }
