@@ -7,10 +7,10 @@
     "changelog": "- feat(license): 新增客户端直连 client-ping 反分身集群与同网试用风控加固\n- feat(license): 支持票据最低版本与挑战协议底线、切 KID 自动同步及五处公钥掩码生成工具"
   },
   "server": {
-    "version": "1.0.76",
-    "tag_name": "v1.0.76",
-    "published_at": "2026-12-12T07:13:28Z",
-    "image": "zhaohaitang/media-server:1.0.76",
-    "changelog": "- feat(ai-tidy): 支持跳过媒体库同步选项并完善入库刮削与特别篇处理\n- feat(tvshow): 支持整剧与单季播放源分组管理及仅移库移除，管理后台新增播放源版本页"
+    "version": "1.0.77",
+    "tag_name": "v1.0.77",
+    "published_at": "2026-12-12T16:37:07Z",
+    "image": "zhaohaitang/media-server:1.0.77",
+    "changelog": "- feat(license): 设备槽与身份双锚点防篡改、单调时钟防冻结回拨、无锁写库及定向 garble 混淆支持\n- feat(license): 票据最低版本与协议底线降级、多路掩码版本防篡改及多 KID 白名单轮换"
   }
 }
