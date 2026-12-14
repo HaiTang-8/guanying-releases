@@ -25,6 +25,10 @@ on:
         description: "构建后创建或更新 Release"
         type: boolean
         default: false
+      skip_tests:
+        description: "跳过 Flutter 静态分析与单元测试（仅紧急发版时使用）"
+        type: boolean
+        default: false
 
 env:
   SOURCE_REPO: HaiTang-8/video-player-client
@@ -90,8 +94,44 @@ jobs:
             fi
           done
 
-  build-windows:
+  test:
     needs: resolve
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: src/.fvmrc
+          channel: 'stable'
+          cache: true
+      - name: Cache pub dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('src/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+      # lockfile 在本地用镜像 pub.flutter-io.cn 生成；换回 pub.dev 后才会严格按 lockfile 安装（包内容和 sha256 一致）
+      - name: Use pub.dev in lockfile
+        shell: bash
+        run: sed -i.bak 's#https://pub.flutter-io.cn#https://pub.dev#g' pubspec.lock && rm pubspec.lock.bak
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+
+  build-windows:
+    needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: windows-2022
     defaults:
       run:
@@ -218,7 +258,8 @@ jobs:
             src/guanying-windows.zip
 
   build-macos:
-    needs: resolve
+    needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: macos-26
     defaults:
       run:
@@ -295,7 +336,8 @@ jobs:
           path: src/guanying-macos-${{ needs.resolve.outputs.version }}.dmg
 
   build-android:
-    needs: resolve
+    needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -451,7 +493,8 @@ jobs:
             src/guanying-android-arm64-v8a.apk
 
   build-ios:
-    needs: resolve
+    needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: macos-26
     defaults:
       run:
