@@ -7,10 +7,10 @@
     "changelog": "- feat(license): 新增客户端直连 client-ping 反分身集群与同网试用风控加固\n- feat(license): 支持票据最低版本与挑战协议底线、切 KID 自动同步及五处公钥掩码生成工具"
   },
   "server": {
-    "version": "1.0.78",
-    "tag_name": "v1.0.78",
-    "published_at": "2026-12-13T11:52:04Z",
-    "image": "zhaohaitang/media-server:1.0.78",
-    "changelog": "- feat(cast): 投屏短效签名票据、免头流/字幕/HLS 代理、局域网设备发现与容器头分辨率探测\n- test(auth): 登录限流回归测试为每台设备分配独立 IP"
+    "version": "1.0.79",
+    "tag_name": "v1.0.79",
+    "published_at": "2026-12-14T11:47:02Z",
+    "image": "zhaohaitang/media-server:1.0.79",
+    "changelog": "- feat(subtitle): 支持在线字幕多源搜索下载、安全加固、投屏兼容与管理后台配置\n- feat(subtitle): 支持 .zip 字幕压缩包扫描、原始字节读取、GBK 条目解码与投屏适配"
   }
 }
