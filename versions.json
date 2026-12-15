@@ -7,10 +7,10 @@
     "changelog": "- chore(deps): 升级 Go 1.27.5、Alpine 3.25、CI 与 SQLite 依赖并固化连接级 PRAGMA\n- chore(ci): 新增 CI 工作流并加固发版脚本参数校验与帮助输出"
   },
   "server": {
-    "version": "1.0.80",
-    "tag_name": "v1.0.80",
-    "published_at": "2026-12-15T05:32:08Z",
-    "image": "zhaohaitang/media-server:1.0.80",
-    "changelog": "- chore(deps): 升级 Go 1.27.5、Node 24、Alpine 3.25 及核心前后端依赖并修复 SQLite/SMB/Docker/CI 问题\n- feat(logging): 重构服务端日志脱敏与可观测链路、新增管理端日志查看与动态调级并补齐 CI 与构建清理"
+    "version": "1.0.81",
+    "tag_name": "v1.0.81",
+    "published_at": "2026-12-15T07:59:57Z",
+    "image": "zhaohaitang/media-server:1.0.81",
+    "changelog": "- fix(update): 修复 iOS 软件源与更新缓存刷新并加固 garble 混淆发版冒烟校验"
   }
 }
