@@ -7,10 +7,10 @@
     "changelog": "- feat(license): 新增客户端直连 client-ping 反分身集群与同网试用风控加固\n- feat(license): 支持票据最低版本与挑战协议底线、切 KID 自动同步及五处公钥掩码生成工具"
   },
   "server": {
-    "version": "1.0.79",
-    "tag_name": "v1.0.79",
-    "published_at": "2026-12-14T11:47:02Z",
-    "image": "zhaohaitang/media-server:1.0.79",
-    "changelog": "- feat(subtitle): 支持在线字幕多源搜索下载、安全加固、投屏兼容与管理后台配置\n- feat(subtitle): 支持 .zip 字幕压缩包扫描、原始字节读取、GBK 条目解码与投屏适配"
+    "version": "1.0.80",
+    "tag_name": "v1.0.80",
+    "published_at": "2026-12-15T05:32:08Z",
+    "image": "zhaohaitang/media-server:1.0.80",
+    "changelog": "- chore(deps): 升级 Go 1.27.5、Node 24、Alpine 3.25 及核心前后端依赖并修复 SQLite/SMB/Docker/CI 问题\n- feat(logging): 重构服务端日志脱敏与可观测链路、新增管理端日志查看与动态调级并补齐 CI 与构建清理"
   }
 }
