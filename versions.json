@@ -7,10 +7,10 @@
     "changelog": "- refactor(store,web): 按领域拆分存储与原生 ESM 后台并统一收口角色额度策略与看板 SQL 下推"
   },
   "server": {
-    "version": "1.0.84",
-    "tag_name": "v1.0.84",
-    "published_at": "2026-12-18T05:52:37Z",
-    "image": "zhaohaitang/media-server:1.0.84",
-    "changelog": "- feat(storage,admin): 支持 WebDAV 持久化缓存状态看板与连通性对比测速并优化根握手与超时控制\n- fix(history,admin): 支持跳过片尾显式标记看完并按真实播放位置展示进度条"
+    "version": "1.0.85",
+    "tag_name": "v1.0.85",
+    "published_at": "2026-12-18T11:44:53Z",
+    "image": "zhaohaitang/media-server:1.0.85",
+    "changelog": "- feat(skip): 补齐片头片尾查询状态与未匹配原因诊断并修复跨源补齐落库\n- fix(webhook,admin): 补齐 LitePan Emby 扫库兼容接口与禁用映射持久化并修正管理端接入指引"
   }
 }
