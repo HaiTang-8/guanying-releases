@@ -7,10 +7,10 @@
     "changelog": "- refactor(store,web): 按领域拆分存储与原生 ESM 后台并统一收口角色额度策略与看板 SQL 下推"
   },
   "server": {
-    "version": "1.0.83",
-    "tag_name": "v1.0.83",
-    "published_at": "2026-12-17T16:31:44Z",
-    "image": "zhaohaitang/media-server:1.0.83",
-    "changelog": "- fix(build,license): 扩展 garble 混淆包范围至 app/mcpserver 并加固存储授权注入判空\n- perf(stream,storage): 增大流式拷贝缓冲池并引入 FileInfo 单飞缓存与存储元数据缓存\n- refactor(arch,admin): 收口应用装配根、领域窄仓储、事件总线与可插拔策略并模块化管理后台\n- feat(storage,webhook): 支持 WebDAV 持久化目录与 STRM 缓存及 Webhook 联动刷库并加固并发与安全边界"
+    "version": "1.0.84",
+    "tag_name": "v1.0.84",
+    "published_at": "2026-12-18T05:52:37Z",
+    "image": "zhaohaitang/media-server:1.0.84",
+    "changelog": "- feat(storage,admin): 支持 WebDAV 持久化缓存状态看板与连通性对比测速并优化根握手与超时控制\n- fix(history,admin): 支持跳过片尾显式标记看完并按真实播放位置展示进度条"
   }
 }
