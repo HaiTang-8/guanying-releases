@@ -685,8 +685,23 @@ jobs:
           if ! git -C src rev-parse -q --verify "${TO_REF}^{commit}" >/dev/null 2>&1; then
             TO_REF="HEAD"
           fi
-          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" > /tmp/releases.json || echo "[]" > /tmp/releases.json
-          FROM_TAG="$(python3 "$SCRIPT" resolve-from-tag --repo src --to-tag "$TO_REF" --releases-json /tmp/releases.json)"
+          fetched=0
+          for attempt in 1 2 3; do
+            if gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" > /tmp/releases.json 2>/tmp/rel_err.txt; then
+              fetched=1
+              break
+            fi
+            echo "::warning::获取 releases 列表失败 (attempt ${attempt}): $(tr '\n' ' ' < /tmp/rel_err.txt)"
+            sleep 2
+          done
+          if [[ "$fetched" -ne 1 ]]; then
+            echo "[]" > /tmp/releases.json
+          fi
+          MANIFEST_ARGS=()
+          if [[ -f "rel_repo/versions.json" ]]; then
+            MANIFEST_ARGS=(--manifest-json "rel_repo/versions.json")
+          fi
+          FROM_TAG="$(python3 "$SCRIPT" resolve-from-tag --repo src --to-tag "$TO_REF" --releases-json /tmp/releases.json "${MANIFEST_ARGS[@]}")"
           echo "Resolved changelog range: ${FROM_TAG:-<initial>} .. ${TO_REF} (tag=${TO_TAG})"
           python3 "$SCRIPT" generate --repo src --from-tag "$FROM_TAG" --to-tag "$TO_REF" --component client > /tmp/changelog.md
           {
