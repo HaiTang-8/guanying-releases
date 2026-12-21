@@ -80,12 +80,18 @@
     ]
   },
   "server": {
-    "version": "1.0.89",
-    "tag_name": "v1.0.89",
-    "published_at": "2026-12-21T07:57:12Z",
-    "image": "zhaohaitang/media-server:1.0.89",
-    "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步 versions.json 历史\n- 支持 direct_storage_paths 直通存储路径参数与根前缀映射保护\n- 优化 TMDB 候选评分加权与显式标识重刮日志提示",
+    "version": "1.0.90",
+    "tag_name": "v1.0.90",
+    "published_at": "2026-12-21T16:30:23Z",
+    "image": "zhaohaitang/media-server:1.0.90",
+    "changelog": "## 新增功能\n\n- 新增扫描刮削与清理任务终态结构化总结并修复重刮集号迁移与简洁同步计数\n\n## 问题修复\n\n- 支持按存储路径反查重刮后媒体条目并同步多季与残余源目录清理\n- 补齐特别篇(Season 0)季级元数据刮削并防止回填无源空壳集\n\n## 性能优化\n\n- 支持 /stream 按需内联解析原画直链与确定性流回退\n- 区分开发与生产编译标签的 bcrypt 哈希开销并优化前端离线构建参数\n\n## 其他更新\n\n- sec(log,api,db): 生产日志写时脱敏、pprof 编译隔离、SQLite Authorizer 与反 Oracle 纵深加固",
     "history": [
+      {
+        "version": "1.0.90",
+        "tag_name": "v1.0.90",
+        "published_at": "2026-12-21T16:30:23Z",
+        "changelog": "## 新增功能\n\n- 新增扫描刮削与清理任务终态结构化总结并修复重刮集号迁移与简洁同步计数\n\n## 问题修复\n\n- 支持按存储路径反查重刮后媒体条目并同步多季与残余源目录清理\n- 补齐特别篇(Season 0)季级元数据刮削并防止回填无源空壳集\n\n## 性能优化\n\n- 支持 /stream 按需内联解析原画直链与确定性流回退\n- 区分开发与生产编译标签的 bcrypt 哈希开销并优化前端离线构建参数\n\n## 其他更新\n\n- sec(log,api,db): 生产日志写时脱敏、pprof 编译隔离、SQLite Authorizer 与反 Oracle 纵深加固"
+      },
       {
         "version": "1.0.89",
         "tag_name": "v1.0.89",
