@@ -187,15 +187,41 @@ def git_is_ancestor(repo: str, ancestor_sha: str, descendant_sha: str) -> bool:
     return proc.returncode == 0
 
 
-def resolve_from_tag(repo: str, to_tag: str, releases: List[dict]) -> str:
+DEFAULT_MAX_HISTORY = 100
+
+
+def resolve_from_tag(
+    repo: str,
+    to_tag: str,
+    releases: List[dict],
+    manifest: Optional[dict] = None,
+) -> str:
     to_sha = git_rev_parse(repo, to_tag)
     to_ver = strip_v_prefix(to_tag)
+
+    combined_releases: List[dict] = list(releases or [])
+    if isinstance(manifest, dict):
+        client_node = manifest.get("client")
+        if isinstance(client_node, dict):
+            top_tag = str(client_node.get("tag_name") or "").strip()
+            if not top_tag and client_node.get("version"):
+                top_tag = "v" + strip_v_prefix(str(client_node.get("version")))
+            if top_tag:
+                combined_releases.append({"tag_name": top_tag, "draft": False, "prerelease": False})
+            for item in client_node.get("history") or []:
+                if not isinstance(item, dict):
+                    continue
+                h_tag = str(item.get("tag_name") or "").strip()
+                if not h_tag and item.get("version"):
+                    h_tag = "v" + strip_v_prefix(str(item.get("version")))
+                if h_tag:
+                    combined_releases.append({"tag_name": h_tag, "draft": False, "prerelease": False})
 
     ancestors: List[Tuple[int, str]] = []
     existing: List[Tuple[int, str]] = []
     seen = set()
 
-    for idx, rel in enumerate(releases):
+    for idx, rel in enumerate(combined_releases):
         if not isinstance(rel, dict):
             continue
         if rel.get("draft") or rel.get("prerelease"):
@@ -304,11 +330,14 @@ def format_changelog_text(raw_text: str, component: str = "server") -> str:
     current_cat: Optional[str] = None
     skipping_section = False
 
+    lines: List[str] = []
     for raw_line in raw_text.splitlines():
         line = raw_line.strip()
         if not line or DIVIDER_RE.match(line) or FULL_CHANGELOG_RE.match(line):
             continue
+        lines.append(line)
 
+    for idx, line in enumerate(lines):
         heading_match = HEADING_RE.match(line)
         if heading_match:
             title = LEADING_SYMBOLS_RE.sub("", heading_match.group(1)).strip()
@@ -320,6 +349,18 @@ def format_changelog_text(raw_text: str, component: str = "server") -> str:
             skipping_section = False
             current_cat = HEADING_MAP.get(lower, HEADING_MAP.get(title, "其他更新"))
             continue
+
+        if not BULLET_RE.match(line) and idx + 1 < len(lines) and BULLET_RE.match(lines[idx + 1]):
+            title = LEADING_SYMBOLS_RE.sub("", line).strip()
+            lower = title.lower()
+            if lower in IGNORED_HEADINGS:
+                skipping_section = True
+                current_cat = None
+                continue
+            if lower in HEADING_MAP or title in HEADING_MAP:
+                skipping_section = False
+                current_cat = HEADING_MAP.get(lower, HEADING_MAP.get(title, "其他更新"))
+                continue
 
         bullet_match = BULLET_RE.match(line)
         content = bullet_match.group(1).strip() if bullet_match else line
@@ -383,7 +424,7 @@ def sync_manifest(
     changelog: str,
     image: Optional[str] = None,
     commit: Optional[str] = None,
-    max_history: int = 30,
+    max_history: int = DEFAULT_MAX_HISTORY,
 ) -> dict:
     if manifest_path.exists():
         raw = manifest_path.read_text(encoding="utf-8").strip()
@@ -476,6 +517,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_resolve.add_argument("--repo", required=True)
     p_resolve.add_argument("--to-tag", required=True)
     p_resolve.add_argument("--releases-json", required=True)
+    p_resolve.add_argument("--manifest-json", default="")
 
     p_gen = sub.add_parser("generate")
     p_gen.add_argument("--repo", required=True)
@@ -496,7 +538,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sync.add_argument("--changelog", required=True)
     p_sync.add_argument("--image", default=None)
     p_sync.add_argument("--commit", default=None)
-    p_sync.add_argument("--max-history", type=int, default=30)
+    p_sync.add_argument("--max-history", type=int, default=DEFAULT_MAX_HISTORY)
 
     args = parser.parse_args(argv)
 
@@ -508,7 +550,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         releases = json.loads(raw) if raw.strip() else []
         if not isinstance(releases, list):
             releases = []
-        print(resolve_from_tag(args.repo, args.to_tag, releases))
+        manifest_data = None
+        if args.manifest_json and Path(args.manifest_json).is_file():
+            try:
+                parsed_manifest = json.loads(Path(args.manifest_json).read_text(encoding="utf-8"))
+                if isinstance(parsed_manifest, dict):
+                    manifest_data = parsed_manifest
+            except Exception:
+                manifest_data = None
+        print(resolve_from_tag(args.repo, args.to_tag, releases, manifest=manifest_data))
         return 0
 
     if args.command == "generate":
