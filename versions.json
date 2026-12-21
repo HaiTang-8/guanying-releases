@@ -74,12 +74,18 @@
     ]
   },
   "server": {
-    "version": "1.0.88",
-    "tag_name": "v1.0.88",
-    "published_at": "2026-12-21T02:20:30Z",
-    "image": "zhaohaitang/media-server:1.0.88",
-    "changelog": "## 新增功能\n\n- 新增原生存储源发现接口与已删子目录孤儿清理并优化 LitePan 联动",
+    "version": "1.0.89",
+    "tag_name": "v1.0.89",
+    "published_at": "2026-12-21T07:57:12Z",
+    "image": "zhaohaitang/media-server:1.0.89",
+    "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步 versions.json 历史\n- 支持 direct_storage_paths 直通存储路径参数与根前缀映射保护\n- 优化 TMDB 候选评分加权与显式标识重刮日志提示",
     "history": [
+      {
+        "version": "1.0.89",
+        "tag_name": "v1.0.89",
+        "published_at": "2026-12-21T07:57:12Z",
+        "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步 versions.json 历史\n- 支持 direct_storage_paths 直通存储路径参数与根前缀映射保护\n- 优化 TMDB 候选评分加权与显式标识重刮日志提示"
+      },
       {
         "version": "1.0.88",
         "tag_name": "v1.0.88",
