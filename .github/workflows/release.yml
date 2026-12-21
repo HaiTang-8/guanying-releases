@@ -662,21 +662,38 @@ jobs:
           token: ${{ secrets.SOURCE_TOKEN }}
           path: src
           fetch-depth: 0
+      - name: Checkout release repo scripts
+        uses: actions/checkout@v4
+        with:
+          path: rel_repo
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
       - name: Build Changelog
         id: build_changelog
-        uses: mikepenz/release-changelog-builder-action@v4
-        with:
-          configuration: ".github/release-changelog-builder-config.json"
-          commitMode: true
-          path: src
-          owner: HaiTang-8
-          repo: video-player-client
-          toTag: ${{ needs.resolve.outputs.tag }}
-          token: ${{ secrets.SOURCE_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TO_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SCRIPT="src/scripts/build_changelog.py"
+          if [[ ! -f "$SCRIPT" ]]; then
+            SCRIPT="rel_repo/.github/scripts/build_changelog.py"
+          fi
+          TO_REF="$TO_TAG"
+          if ! git -C src rev-parse -q --verify "${TO_REF}^{commit}" >/dev/null 2>&1; then
+            TO_REF="HEAD"
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" > /tmp/releases.json || echo "[]" > /tmp/releases.json
+          FROM_TAG="$(python3 "$SCRIPT" resolve-from-tag --repo src --to-tag "$TO_REF" --releases-json /tmp/releases.json)"
+          echo "Resolved changelog range: ${FROM_TAG:-<initial>} .. ${TO_REF} (tag=${TO_TAG})"
+          python3 "$SCRIPT" generate --repo src --from-tag "$FROM_TAG" --to-tag "$TO_REF" --component client > /tmp/changelog.md
+          {
+            echo "changelog<<__CHANGELOG_EOF__"
+            cat /tmp/changelog.md
+            echo "__CHANGELOG_EOF__"
+          } >> "$GITHUB_OUTPUT"
       - name: Generate appcast.xml
         run: |
           VERSION="${{ needs.resolve.outputs.version }}"
@@ -746,3 +763,75 @@ jobs:
           tag_name: ${{ needs.resolve.outputs.tag }}
           files: artifacts/*
           body: ${{ steps.build_changelog.outputs.changelog }}
+      - name: Sync client version to versions.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SCRIPT="src/scripts/build_changelog.py"
+          if [[ ! -f "$SCRIPT" ]]; then
+            SCRIPT="rel_repo/.github/scripts/build_changelog.py"
+          fi
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          synced=0
+          for attempt in 1 2 3; do
+            rm -f /tmp/remote_versions.json /tmp/manifest.json /tmp/put_payload.json /tmp/put_err.txt
+            if ! gh api "repos/${GITHUB_REPOSITORY}/contents/versions.json" > /tmp/remote_versions.json 2>/tmp/put_err.txt; then
+              if grep -qE 'HTTP 404|"status":[[:space:]]*"404"|Not Found' /tmp/put_err.txt /tmp/remote_versions.json 2>/dev/null; then
+                echo '{}' > /tmp/remote_versions.json
+              else
+                echo "::warning::读取远端 versions.json 失败 (attempt ${attempt}): $(tr '\n' ' ' < /tmp/put_err.txt)"
+                sleep 2
+                continue
+              fi
+            fi
+            SHA="$(python3 - /tmp/remote_versions.json /tmp/manifest.json <<'PY'
+          import base64, json, sys
+          remote = json.load(open(sys.argv[1], encoding="utf-8"))
+          sha = remote.get("sha") or ""
+          if sha:
+              raw = base64.b64decode(remote.get("content") or "").decode("utf-8")
+              data = json.loads(raw)
+              if not isinstance(data, dict):
+                  sys.exit("remote versions.json is not a JSON object")
+          else:
+              data = {}
+          with open(sys.argv[2], "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(sha)
+          PY
+          )"
+            python3 "$SCRIPT" sync-manifest \
+              --manifest /tmp/manifest.json \
+              --component client \
+              --version "$VERSION" \
+              --tag "$TAG" \
+              --published-at "$PUBLISHED_AT" \
+              --changelog "@/tmp/changelog.md"
+            python3 - /tmp/manifest.json /tmp/put_payload.json "$VERSION" "$SHA" <<'PY'
+          import base64, json, sys
+          manifest_bytes = open(sys.argv[1], "rb").read()
+          ver, sha = sys.argv[3], sys.argv[4]
+          body = {
+              "message": f"chore: sync client v{ver} to versions.json",
+              "content": base64.b64encode(manifest_bytes).decode("ascii"),
+          }
+          if sha:
+              body["sha"] = sha
+          with open(sys.argv[2], "w", encoding="utf-8") as f:
+              json.dump(body, f, ensure_ascii=False)
+          PY
+            if gh api --method PUT "repos/${GITHUB_REPOSITORY}/contents/versions.json" --input /tmp/put_payload.json >/dev/null 2>/tmp/put_err.txt; then
+              echo "已同步 client v${VERSION} 到 ${GITHUB_REPOSITORY}/versions.json"
+              synced=1
+              break
+            fi
+            echo "::warning::同步 versions.json 失败 (attempt ${attempt}): $(tr '\n' ' ' < /tmp/put_err.txt)"
+            sleep 2
+          done
+          if [[ "$synced" -ne 1 ]]; then
+            echo "::warning::同步 client v${VERSION} 到 versions.json 重试后仍失败（不影响已发布的 Release）"
+          fi
