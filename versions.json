@@ -7,10 +7,10 @@
     "changelog": "- refactor(store,web): 按领域拆分存储与原生 ESM 后台并统一收口角色额度策略与看板 SQL 下推"
   },
   "server": {
-    "version": "1.0.87",
-    "tag_name": "v1.0.87",
-    "published_at": "2026-12-20T16:32:08Z",
-    "image": "zhaohaitang/media-server:1.0.87",
-    "changelog": "- test(library): 同步路径强制重刮空壳级联清理后的锁名保留断言\n- style(admin): 简化日志与报告详情复制按钮文案\n- feat(scraper,library,admin): 支持扫描目录结构诊断树并修复多季合集分集与特别篇对齐\n- feat(storage,library,admin): 新增反向目录核验清理失效记录功能并完善级联清理与管理端进度展示\n- fix(history): 统一观看历史 WatchedAt 为真实 UTC 时间序列化"
+    "version": "1.0.88",
+    "tag_name": "v1.0.88",
+    "published_at": "2026-12-21T02:20:30Z",
+    "image": "zhaohaitang/media-server:1.0.88",
+    "changelog": "- feat(webhook,library): 新增原生存储源发现接口与已删子目录孤儿清理并优化 LitePan 联动"
   }
 }
