@@ -233,12 +233,18 @@
     ]
   },
   "license_lite": {
-    "version": "1.0.5",
-    "tag_name": "v1.0.5",
-    "commit": "c0b4a90",
-    "published_at": "2026-12-17T16:18:44Z",
-    "changelog": "## 界面与体验\n\n- 按领域拆分存储与原生 ESM 后台并统一收口角色额度策略与看板 SQL 下推",
+    "version": "1.0.6",
+    "tag_name": "v1.0.6",
+    "commit": "2f3e029",
+    "published_at": "2026-12-21T07:22:17Z",
+    "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步发版清单历史脚本",
     "history": [
+      {
+        "version": "1.0.6",
+        "tag_name": "v1.0.6",
+        "published_at": "2026-12-21T07:22:17Z",
+        "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步发版清单历史脚本"
+      },
       {
         "version": "1.0.5",
         "tag_name": "v1.0.5",
