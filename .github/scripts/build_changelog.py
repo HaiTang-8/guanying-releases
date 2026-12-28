@@ -188,6 +188,225 @@ def git_is_ancestor(repo: str, ancestor_sha: str, descendant_sha: str) -> bool:
 
 
 DEFAULT_MAX_HISTORY = 100
+CANONICAL_PLATFORMS: Tuple[str, ...] = ("windows", "macos", "android", "ios")
+SIGNING_PLATFORMS = {"windows", "macos", "android"}
+ALL_PLATFORM_ALIASES = {"all", "*"}
+PLATFORM_ALIASES: Dict[str, str] = {
+    "windows": "windows",
+    "win": "windows",
+    "macos": "macos",
+    "mac": "macos",
+    "osx": "macos",
+    "android": "android",
+    "apk": "android",
+    "tv": "android",
+    "android-tv": "android",
+    "android_tv": "android",
+    "ios": "ios",
+    "ipa": "ios",
+    "ipad": "ios",
+    "ipados": "ios",
+}
+TAG_BRACKET_RE = re.compile(r"\[([^\[\]]+)\](?!\()|【([^【】]+)】")
+PLATFORM_SPLIT_RE = re.compile(r"[,，;/\s|+]+")
+WIN_EXE_VER_RE = re.compile(r"^guanying-windows-(.+)-setup\.exe$", re.IGNORECASE)
+MAC_DMG_VER_RE = re.compile(r"^guanying-macos-(.+)\.dmg$", re.IGNORECASE)
+
+
+def _parse_platform_tokens(raw_tokens: str, source_label: str) -> List[str]:
+    tokens = [t.strip().lower() for t in PLATFORM_SPLIT_RE.split(raw_tokens or "") if t.strip()]
+    if not tokens:
+        raise ValueError(f"Empty platform list in {source_label}")
+    selected = set()
+    for tok in tokens:
+        if tok in ALL_PLATFORM_ALIASES:
+            return list(CANONICAL_PLATFORMS)
+        mapped = PLATFORM_ALIASES.get(tok)
+        if not mapped:
+            allowed = ", ".join((*CANONICAL_PLATFORMS, "all"))
+            raise ValueError(f"Unknown platform '{tok}' in {source_label} (allowed: {allowed})")
+        selected.add(mapped)
+    return [p for p in CANONICAL_PLATFORMS if p in selected]
+
+
+def parse_target_platforms(explicit_input: str = "", tag_message: str = "") -> List[str]:
+    exp = (explicit_input or "").strip()
+    if exp and exp.lower() != "auto":
+        return _parse_platform_tokens(exp, "platforms input")
+
+    first_line = ""
+    for line in (tag_message or "").splitlines():
+        if line.strip():
+            first_line = line.strip()
+            break
+    if not first_line:
+        return list(CANONICAL_PLATFORMS)
+
+    matches = list(TAG_BRACKET_RE.finditer(first_line))
+    if not matches:
+        return list(CANONICAL_PLATFORMS)
+
+    combined_tokens: List[str] = []
+    for m in matches:
+        inner = (m.group(1) if m.group(1) is not None else m.group(2)) or ""
+        for p in _parse_platform_tokens(inner, "tag annotation"):
+            if p not in combined_tokens:
+                combined_tokens.append(p)
+    return [p for p in CANONICAL_PLATFORMS if p in combined_tokens]
+
+
+def select_previous_release(releases: List[dict], current_tag: str) -> Optional[dict]:
+    cur_norm = strip_v_prefix(current_tag)
+    for rel in releases or []:
+        if not isinstance(rel, dict):
+            continue
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag:
+            continue
+        if tag == current_tag or (cur_norm and strip_v_prefix(tag) == cur_norm):
+            continue
+        return rel
+    return None
+
+
+def _extract_version_from_release_assets(assets: List[dict], platform: str) -> str:
+    pattern = WIN_EXE_VER_RE if platform == "windows" else (MAC_DMG_VER_RE if platform == "macos" else None)
+    if pattern is None:
+        return ""
+    for a in assets or []:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "").strip()
+        m = pattern.match(name)
+        if m:
+            ver = strip_v_prefix(m.group(1))
+            if parse_semver(ver) is not None:
+                return ver
+    return ""
+
+
+def _required_carry_assets(platform: str, ver: str, available_names: set) -> Tuple[List[str], List[str]]:
+    if platform == "windows":
+        req = [
+            f"guanying-windows-{ver}-setup.exe",
+            f"guanying-windows-{ver}-setup.exe.sha256",
+            f"guanying-windows-{ver}-setup.exe.sig",
+            "guanying-windows.zip",
+        ]
+        opt = ["guanying-windows.zip.sha256"] if "guanying-windows.zip.sha256" in available_names else []
+        return req, opt
+    if platform == "macos":
+        return [
+            f"guanying-macos-{ver}.dmg",
+            f"guanying-macos-{ver}.dmg.sha256",
+            "sparkle_signature.txt",
+        ], []
+    if platform == "android":
+        return [
+            "guanying-android-arm64-v8a.apk",
+            "guanying-android-arm64-v8a.apk.sha256",
+            "guanying-android-arm64-v8a.apk.sig",
+            "guanying-android-armeabi-v7a.apk",
+            "guanying-android-armeabi-v7a.apk.sha256",
+            "guanying-android-armeabi-v7a.apk.sig",
+        ], []
+    if platform == "ios":
+        return [
+            "media_player-ios.ipa",
+            "media_player-ios.ipa.sha256",
+        ], []
+    return [], []
+
+
+def resolve_release_plan(
+    version: str,
+    explicit_platforms: str = "",
+    tag_message: str = "",
+    create_release: bool = True,
+    prev_release: Optional[dict] = None,
+    prev_platforms_meta: Optional[dict] = None,
+    manifest: Optional[dict] = None,
+) -> dict:
+    norm_ver = strip_v_prefix(version)
+    if not norm_ver or parse_semver(norm_ver) is None:
+        raise ValueError(f"Invalid release version: '{version}'")
+
+    targets = parse_target_platforms(explicit_platforms, tag_message)
+    target_set = set(targets)
+    is_partial = len(target_set) < len(CANONICAL_PLATFORMS)
+    needs_signing = any(p in SIGNING_PLATFORMS for p in targets)
+
+    platform_versions: Dict[str, str] = {}
+    carry_files: List[str] = []
+    prev_tag = ""
+
+    if not is_partial or not create_release:
+        for p in CANONICAL_PLATFORMS:
+            platform_versions[p] = norm_ver
+    else:
+        if not isinstance(prev_release, dict) or not str(prev_release.get("tag_name") or "").strip():
+            raise ValueError("Partial platform release requires an existing previous published GitHub Release")
+        prev_tag = str(prev_release.get("tag_name") or "").strip()
+        prev_top_ver = strip_v_prefix(prev_tag)
+        raw_assets = prev_release.get("assets")
+        assets_list = raw_assets if isinstance(raw_assets, list) else []
+        asset_names = {
+            str(a.get("name") or "").strip()
+            for a in assets_list
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        }
+
+        meta_platforms: Dict[str, str] = {}
+        if isinstance(prev_platforms_meta, dict) and isinstance(prev_platforms_meta.get("platforms"), dict):
+            for k, v in prev_platforms_meta["platforms"].items():
+                if isinstance(v, str) and v.strip():
+                    meta_platforms[str(k).strip().lower()] = strip_v_prefix(v)
+
+        manifest_platforms: Dict[str, str] = {}
+        if isinstance(manifest, dict) and isinstance(manifest.get("client"), dict):
+            mp = manifest["client"].get("platforms")
+            if isinstance(mp, dict):
+                for k, v in mp.items():
+                    if isinstance(v, str) and v.strip():
+                        manifest_platforms[str(k).strip().lower()] = strip_v_prefix(v)
+                    elif isinstance(v, dict) and str(v.get("version") or "").strip():
+                        manifest_platforms[str(k).strip().lower()] = strip_v_prefix(str(v["version"]))
+
+        for p in CANONICAL_PLATFORMS:
+            if p in target_set:
+                platform_versions[p] = norm_ver
+                continue
+            base_ver = (
+                meta_platforms.get(p)
+                or _extract_version_from_release_assets(assets_list, p)
+                or manifest_platforms.get(p)
+                or prev_top_ver
+            )
+            if not base_ver or parse_semver(base_ver) is None:
+                raise ValueError(f"Cannot determine baseline version for skipped platform '{p}' from {prev_tag}")
+            req_files, opt_files = _required_carry_assets(p, base_ver, asset_names)
+            missing = [f for f in req_files if f not in asset_names]
+            if missing:
+                raise ValueError(
+                    f"Previous release {prev_tag} is missing required assets for skipped platform '{p}' (v{base_ver}): {', '.join(missing)}"
+                )
+            platform_versions[p] = base_ver
+            carry_files.extend(req_files)
+            carry_files.extend(opt_files)
+
+    return {
+        "version": norm_ver,
+        "platforms": targets,
+        "platforms_csv": ",".join(targets),
+        "is_partial": is_partial,
+        "needs_signing": needs_signing,
+        "prev_tag": prev_tag,
+        "build": {p: (p in target_set) for p in CANONICAL_PLATFORMS},
+        "platform_versions": platform_versions,
+        "carry_files": carry_files,
+    }
 
 
 def resolve_from_tag(
@@ -424,6 +643,8 @@ def sync_manifest(
     changelog: str,
     image: Optional[str] = None,
     commit: Optional[str] = None,
+    platforms: Optional[List[str]] = None,
+    platform_versions: Optional[Dict[str, str]] = None,
     max_history: int = DEFAULT_MAX_HISTORY,
 ) -> dict:
     if manifest_path.exists():
@@ -443,9 +664,26 @@ def sync_manifest(
     effective_tag = (tag_name or "").strip() or f"v{norm_ver}"
     effective_log = (changelog or "").strip()
 
+    norm_platforms: Optional[List[str]] = None
+    if platforms is not None:
+        norm_platforms = _parse_platform_tokens(",".join(platforms), "sync-manifest platforms")
+    elif component == "client":
+        norm_platforms = list(CANONICAL_PLATFORMS)
+
     existing = data.get(component)
     history_map: Dict[str, dict] = {}
+    old_ver = ""
+    old_platforms: Dict[str, str] = {}
     if isinstance(existing, dict):
+        old_ver = strip_v_prefix(str(existing.get("version") or ""))
+        raw_old_plats = existing.get("platforms")
+        if isinstance(raw_old_plats, dict):
+            for k, v in raw_old_plats.items():
+                if isinstance(v, str) and v.strip():
+                    old_platforms[str(k).strip().lower()] = strip_v_prefix(v)
+                elif isinstance(v, dict) and str(v.get("version") or "").strip():
+                    old_platforms[str(k).strip().lower()] = strip_v_prefix(str(v["version"]))
+
         old_history = existing.get("history")
         if isinstance(old_history, list):
             for item in old_history:
@@ -454,13 +692,18 @@ def sync_manifest(
                 v = strip_v_prefix(str(item.get("version") or ""))
                 if not v:
                     continue
-                history_map[v] = {
+                entry_obj: Dict[str, object] = {
                     "version": v,
                     "tag_name": str(item.get("tag_name") or f"v{v}").strip(),
                     "published_at": str(item.get("published_at") or "").strip(),
                     "changelog": str(item.get("changelog") or "").strip(),
                 }
-        old_ver = strip_v_prefix(str(existing.get("version") or ""))
+                item_plats = item.get("platforms")
+                if isinstance(item_plats, list) and item_plats:
+                    cleaned_plats = [str(x).strip().lower() for x in item_plats if str(x).strip()]
+                    if cleaned_plats:
+                        entry_obj["platforms"] = cleaned_plats
+                history_map[v] = entry_obj
         if old_ver and old_ver not in history_map:
             history_map[old_ver] = {
                 "version": old_ver,
@@ -469,16 +712,19 @@ def sync_manifest(
                 "changelog": str(existing.get("changelog") or "").strip(),
             }
 
-    history_map[norm_ver] = {
+    new_entry: Dict[str, object] = {
         "version": norm_ver,
         "tag_name": effective_tag,
         "published_at": (published_at or "").strip(),
         "changelog": effective_log,
     }
+    if component == "client" and norm_platforms:
+        new_entry["platforms"] = norm_platforms
+    history_map[norm_ver] = new_entry
 
     sorted_history = sorted(
         history_map.values(),
-        key=lambda e: semver_sort_key(e["version"]),
+        key=lambda e: semver_sort_key(str(e["version"])),
         reverse=True,
     )[: max(1, max_history)]
 
@@ -491,6 +737,21 @@ def sync_manifest(
     comp_obj["published_at"] = (published_at or "").strip()
     if image is not None and image.strip():
         comp_obj["image"] = image.strip()
+    if component == "client":
+        resolved_plats: Dict[str, str] = {}
+        active_set = set(norm_platforms or CANONICAL_PLATFORMS)
+        for p in CANONICAL_PLATFORMS:
+            if platform_versions and platform_versions.get(p):
+                resolved_plats[p] = strip_v_prefix(platform_versions[p])
+            elif p in active_set:
+                resolved_plats[p] = norm_ver
+            elif old_platforms.get(p):
+                resolved_plats[p] = old_platforms[p]
+            elif old_ver:
+                resolved_plats[p] = old_ver
+            else:
+                resolved_plats[p] = norm_ver
+        comp_obj["platforms"] = resolved_plats
     comp_obj["changelog"] = effective_log
     comp_obj["history"] = sorted_history
 
@@ -538,7 +799,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sync.add_argument("--changelog", required=True)
     p_sync.add_argument("--image", default=None)
     p_sync.add_argument("--commit", default=None)
+    p_sync.add_argument("--platforms", default="")
+    p_sync.add_argument("--platform-versions-json", default="")
     p_sync.add_argument("--max-history", type=int, default=DEFAULT_MAX_HISTORY)
+
+    p_parse_plats = sub.add_parser("parse-platforms")
+    p_parse_plats.add_argument("--explicit", default="")
+    p_parse_plats.add_argument("--tag-message", default="")
+
+    p_plan = sub.add_parser("resolve-plan")
+    p_plan.add_argument("--version", required=True)
+    p_plan.add_argument("--explicit-platforms", default="")
+    p_plan.add_argument("--tag-message", default="")
+    p_plan.add_argument("--create-release", default="true")
+    p_plan.add_argument("--releases-json", default="")
+    p_plan.add_argument("--current-tag", default="")
+    p_plan.add_argument("--prev-platforms-json", default="")
+    p_plan.add_argument("--manifest-json", default="")
+    p_plan.add_argument("--github-output", default="")
 
     args = parser.parse_args(argv)
 
@@ -572,6 +850,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "sync-manifest":
         changelog_text = read_text_arg(args.changelog)
+        plats_arg = _parse_platform_tokens(args.platforms, "--platforms") if args.platforms.strip() else None
+        plat_vers_arg = None
+        if args.platform_versions_json.strip():
+            raw_pv = read_text_arg(args.platform_versions_json)
+            loaded_pv = json.loads(raw_pv)
+            if isinstance(loaded_pv, dict):
+                plat_vers_arg = {str(k).strip().lower(): strip_v_prefix(str(v)) for k, v in loaded_pv.items() if str(v).strip()}
         sync_manifest(
             manifest_path=Path(args.manifest),
             component=args.component,
@@ -581,8 +866,73 @@ def main(argv: Optional[List[str]] = None) -> int:
             changelog=changelog_text,
             image=args.image,
             commit=args.commit,
+            platforms=plats_arg,
+            platform_versions=plat_vers_arg,
             max_history=args.max_history,
         )
+        return 0
+
+    if args.command == "parse-platforms":
+        msg = read_text_arg(args.tag_message) if args.tag_message else ""
+        plats = parse_target_platforms(args.explicit, msg)
+        print(",".join(plats))
+        return 0
+
+    if args.command == "resolve-plan":
+        msg = read_text_arg(args.tag_message) if args.tag_message else ""
+        cr = str(args.create_release).strip().lower() not in ("false", "0", "no")
+        prev_rel = None
+        if args.releases_json and Path(args.releases_json).is_file():
+            raw_rels = json.loads(Path(args.releases_json).read_text(encoding="utf-8") or "[]")
+            if isinstance(raw_rels, list):
+                prev_rel = select_previous_release(raw_rels, args.current_tag or f"v{strip_v_prefix(args.version)}")
+        elif args.releases_json and Path(args.releases_json).exists():
+            pass
+        prev_plats_meta = None
+        if args.prev_platforms_json and Path(args.prev_platforms_json).is_file():
+            try:
+                loaded_pm = json.loads(Path(args.prev_platforms_json).read_text(encoding="utf-8"))
+                if isinstance(loaded_pm, dict):
+                    prev_plats_meta = loaded_pm
+            except Exception:
+                prev_plats_meta = None
+        manifest_obj = None
+        if args.manifest_json and Path(args.manifest_json).is_file():
+            try:
+                loaded_m = json.loads(Path(args.manifest_json).read_text(encoding="utf-8"))
+                if isinstance(loaded_m, dict):
+                    manifest_obj = loaded_m
+            except Exception:
+                manifest_obj = None
+
+        plan = resolve_release_plan(
+            version=args.version,
+            explicit_platforms=args.explicit_platforms,
+            tag_message=msg,
+            create_release=cr,
+            prev_release=prev_rel,
+            prev_platforms_meta=prev_plats_meta,
+            manifest=manifest_obj,
+        )
+        if args.github_output:
+            lines = [
+                f"platforms={plan['platforms_csv']}",
+                f"is_partial={'true' if plan['is_partial'] else 'false'}",
+                f"needs_signing={'true' if plan['needs_signing'] else 'false'}",
+                f"prev_tag={plan['prev_tag']}",
+                f"build_windows={'true' if plan['build']['windows'] else 'false'}",
+                f"build_macos={'true' if plan['build']['macos'] else 'false'}",
+                f"build_android={'true' if plan['build']['android'] else 'false'}",
+                f"build_ios={'true' if plan['build']['ios'] else 'false'}",
+                f"ver_windows={plan['platform_versions']['windows']}",
+                f"ver_macos={plan['platform_versions']['macos']}",
+                f"ver_android={plan['platform_versions']['android']}",
+                f"ver_ios={plan['platform_versions']['ios']}",
+                f"carry_files={','.join(plan['carry_files'])}",
+            ]
+            with open(args.github_output, "a", encoding="utf-8") as out_f:
+                out_f.write("\n".join(lines) + "\n")
+        print(json.dumps(plan, ensure_ascii=False))
         return 0
 
     return 1

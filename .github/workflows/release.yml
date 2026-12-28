@@ -1,6 +1,10 @@
 name: Build and Release
 
 # 源码在私有仓库 HaiTang-8/video-player-client，本仓库只负责构建与发布。
+# 支持：
+#   1) 全量或分平台发版（Tag 注释如 "v1.0.188 [ios]" 或手动参数 platforms）
+#   2) Apple 平台混合构建：私有仓本机 Mac Runner 并行编译并经私有仓临时 Draft Release 中转（apple_mode=external），
+#      本机离线或直接手动触发本仓时自动回退 GitHub 托管 macos-26 Runner（apple_mode=hosted）
 # 需要 secret：SOURCE_TOKEN（只读私有源码仓库的 PAT）、
 # environment release-signing（需人工批准）：UPDATE_SIGNING_KEY（更新包 Ed25519 私钥 PEM）、SPARKLE_PRIVATE_KEY（32 字节 seed 的 base64）、
 # SYMBOLS_S3_ENDPOINT / SYMBOLS_S3_REGION / SYMBOLS_S3_BUCKET / SYMBOLS_ACCESS_KEY_ID / SYMBOLS_SECRET_ACCESS_KEY（仅写私有符号存储）
@@ -8,7 +12,7 @@ name: Build and Release
 on:
   repository_dispatch:
     types: [publish]
-  # 手动触发：create_release 关闭时只构建四个平台，不发布 Release，用于验证流水线
+  # 手动触发：create_release 关闭时只构建，不发布 Release，用于验证流水线
   workflow_dispatch:
     inputs:
       ref:
@@ -21,12 +25,18 @@ on:
         required: false
         type: string
         default: ""
+      platforms:
+        description: "目标平台（auto 按 Tag 注释，或逗号分隔 windows,macos,android,ios,all）"
+        required: false
+        type: string
+        default: "auto"
       create_release:
         description: "构建后创建或更新 Release"
         type: boolean
         default: false
       skip_tests:
         description: "跳过 Flutter 静态分析与单元测试（仅紧急发版时使用）"
+        required: false
         type: boolean
         default: false
 
@@ -41,43 +51,165 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       create_release: ${{ steps.meta.outputs.create_release }}
+      skip_tests: ${{ steps.meta.outputs.skip_tests }}
+      platforms: ${{ steps.meta.outputs.platforms }}
+      is_partial: ${{ steps.meta.outputs.is_partial }}
+      needs_signing: ${{ steps.meta.outputs.needs_signing }}
+      prev_tag: ${{ steps.meta.outputs.prev_tag }}
+      build_windows: ${{ steps.meta.outputs.build_windows }}
+      build_macos: ${{ steps.meta.outputs.build_macos }}
+      build_android: ${{ steps.meta.outputs.build_android }}
+      build_ios: ${{ steps.meta.outputs.build_ios }}
+      ver_windows: ${{ steps.meta.outputs.ver_windows }}
+      ver_macos: ${{ steps.meta.outputs.ver_macos }}
+      ver_android: ${{ steps.meta.outputs.ver_android }}
+      ver_ios: ${{ steps.meta.outputs.ver_ios }}
+      carry_files: ${{ steps.meta.outputs.carry_files }}
+      apple_mode: ${{ steps.meta.outputs.apple_mode }}
+      apple_stage_tag: ${{ steps.meta.outputs.apple_stage_tag }}
+      apple_stage_release_id: ${{ steps.meta.outputs.apple_stage_release_id }}
+      source_run_id: ${{ steps.meta.outputs.source_run_id }}
     steps:
-      - name: Resolve source ref
+      - name: Checkout release repo scripts and manifest
+        uses: actions/checkout@v4
+
+      - name: Resolve source ref and release plan
         id: meta
         env:
-          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          REL_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           IN_REF: ${{ github.event.client_payload.ref || inputs.ref }}
           IN_TAG: ${{ github.event.client_payload.tag_name || inputs.tag_name }}
-          IN_RELEASE: ${{ github.event.client_payload.create_release || inputs.create_release }}
+          IN_PLATFORMS: ${{ github.event.client_payload.platforms || inputs.platforms }}
+          IN_RELEASE: ${{ github.event.client_payload.create_release }}
+          IN_WD_RELEASE: ${{ inputs.create_release }}
+          IN_SKIP_TESTS: ${{ github.event.client_payload.skip_tests }}
+          IN_WD_SKIP_TESTS: ${{ inputs.skip_tests }}
+          IN_APPLE_MODE: ${{ github.event.client_payload.apple_mode || '' }}
+          IN_STAGE_TAG: ${{ github.event.client_payload.apple_stage_tag || '' }}
+          IN_STAGE_REL_ID: ${{ github.event.client_payload.apple_stage_release_id || '' }}
+          IN_SOURCE_RUN_ID: ${{ github.event.client_payload.source_run_id || '' }}
         run: |
           set -euo pipefail
-          if [[ -z "${GH_TOKEN:-}" ]]; then
+          if [[ -z "${SOURCE_TOKEN:-}" ]]; then
             echo "SOURCE_TOKEN 未配置（需要对 $SOURCE_REPO 有读权限）" >&2
             exit 1
           fi
+
           ref="$IN_REF"
           tag="$IN_TAG"
-          cr="$IN_RELEASE"
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            cr="$IN_WD_RELEASE"
+            skip_t="$IN_WD_SKIP_TESTS"
+          else
+            cr="$IN_RELEASE"
+            skip_t="$IN_SKIP_TESTS"
+          fi
+          [[ -n "$cr" ]] || cr="true"
+          [[ -n "$skip_t" ]] || skip_t="false"
+
           if [[ -z "$ref" ]]; then echo "ref is required" >&2; exit 1; fi
           if [[ -z "$tag" && "$ref" == v* ]]; then tag="$ref"; fi
-          if [[ -z "$cr" ]]; then cr=true; fi
-          if [[ "$cr" == true && -z "$tag" ]]; then
+          if [[ "$cr" == "true" && -z "$tag" ]]; then
             echo "发布 Release 需要 tag_name" >&2
             exit 1
           fi
-          gh api "repos/$SOURCE_REPO/commits/$ref" --jq .sha > /dev/null
+
+          GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$SOURCE_REPO/commits/$ref" --jq .sha > /dev/null
           if [[ -n "$tag" ]]; then
             version="${tag#v}"
           else
-            version="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$SOURCE_REPO/contents/pubspec.yaml?ref=$ref" | sed -n 's/^version: *\([^+]*\).*/\1/p')"
+            version="$(GH_TOKEN="$SOURCE_TOKEN" gh api -H 'Accept: application/vnd.github.raw' "repos/$SOURCE_REPO/contents/pubspec.yaml?ref=$ref" | sed -n 's/^version: *\([^+]*\).*/\1/p')"
           fi
+
+          : > /tmp/tag_msg.txt
+          if [[ -n "$tag" ]]; then
+            ref_obj=$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$SOURCE_REPO/git/ref/tags/$tag" 2>/dev/null || echo "{}")
+            obj_type=$(printf '%s' "$ref_obj" | jq -r '.object.type // ""')
+            obj_sha=$(printf '%s' "$ref_obj" | jq -r '.object.sha // ""')
+            if [[ "$obj_type" == "tag" && -n "$obj_sha" ]]; then
+              GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$SOURCE_REPO/git/tags/$obj_sha" --jq '.message // ""' > /tmp/tag_msg.txt || true
+            fi
+          fi
+
+          fetched=0
+          for attempt in 1 2 3; do
+            if GH_TOKEN="$REL_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" > /tmp/releases.json 2>/tmp/rel_err.txt; then
+              fetched=1
+              break
+            fi
+            echo "::warning::获取 releases 列表失败 (attempt ${attempt}): $(tr '\n' ' ' < /tmp/rel_err.txt)"
+            sleep 2
+          done
+          [[ "$fetched" -eq 1 ]] || echo "[]" > /tmp/releases.json
+
+          PREV_PLATS_ARGS=()
+          prev_pm_url=$(python3 - /tmp/releases.json "${tag:-v${version}}" <<'PY'
+          import json, sys
+          rels = json.load(open(sys.argv[1], encoding="utf-8"))
+          cur = sys.argv[2].strip()
+          cur_v = cur[1:] if cur[:1] in ("v", "V") else cur
+          for r in rels:
+              if not isinstance(r, dict) or r.get("draft") or r.get("prerelease"):
+                  continue
+              t = str(r.get("tag_name") or "").strip()
+              tv = t[1:] if t[:1] in ("v", "V") else t
+              if not t or t == cur or tv == cur_v:
+                  continue
+              for a in r.get("assets") or []:
+                  if isinstance(a, dict) and a.get("name") == "platforms.json" and a.get("browser_download_url"):
+                      print(a["browser_download_url"])
+                      sys.exit(0)
+              break
+          PY
+          )
+          if [[ -n "$prev_pm_url" ]]; then
+            if curl -fsSL --retry 2 -o /tmp/prev_platforms.json "$prev_pm_url"; then
+              PREV_PLATS_ARGS=(--prev-platforms-json /tmp/prev_platforms.json)
+            fi
+          fi
+
+          MANIFEST_ARGS=()
+          if [[ -f "versions.json" ]]; then
+            MANIFEST_ARGS=(--manifest-json versions.json)
+          fi
+
+          PLAN_JSON=$(python3 .github/scripts/build_changelog.py resolve-plan \
+            --version "$version" \
+            --explicit-platforms "${IN_PLATFORMS:-auto}" \
+            --tag-message "@/tmp/tag_msg.txt" \
+            --create-release "$cr" \
+            --releases-json /tmp/releases.json \
+            --current-tag "${tag:-v${version}}" \
+            "${PREV_PLATS_ARGS[@]}" \
+            "${MANIFEST_ARGS[@]}" \
+            --github-output "$GITHUB_OUTPUT")
+          echo "Resolved release plan: $PLAN_JSON"
+
+          B_MAC=$(printf '%s' "$PLAN_JSON" | jq -r '.build.macos')
+          B_IOS=$(printf '%s' "$PLAN_JSON" | jq -r '.build.ios')
+          if [[ "$B_MAC" != "true" && "$B_IOS" != "true" ]]; then
+            APPLE_MODE="none"
+          elif [[ "$IN_APPLE_MODE" == "external" && -n "$IN_STAGE_REL_ID" ]]; then
+            APPLE_MODE="external"
+          else
+            APPLE_MODE="hosted"
+          fi
+          echo "Resolved Apple build mode: ${APPLE_MODE} (stage_tag=${IN_STAGE_TAG:-none}, stage_release_id=${IN_STAGE_REL_ID:-none})"
+
           {
             echo "ref=$ref"
             echo "tag=$tag"
             echo "version=$version"
             echo "create_release=$cr"
+            echo "skip_tests=$skip_t"
+            echo "apple_mode=$APPLE_MODE"
+            echo "apple_stage_tag=$IN_STAGE_TAG"
+            echo "apple_stage_release_id=$IN_STAGE_REL_ID"
+            echo "source_run_id=$IN_SOURCE_RUN_ID"
           } >> "$GITHUB_OUTPUT"
+
       - name: Verify symbols storage secrets
         env:
           SYMBOLS_S3_ENDPOINT: ${{ secrets.SYMBOLS_S3_ENDPOINT }}
@@ -96,7 +228,7 @@ jobs:
 
   test:
     needs: resolve
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
+    if: ${{ needs.resolve.outputs.skip_tests != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -134,7 +266,7 @@ jobs:
 
   build-windows:
     needs: [resolve, test]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build_windows == 'true' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: windows-2022
     defaults:
       run:
@@ -262,7 +394,7 @@ jobs:
 
   build-macos:
     needs: [resolve, test]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build_macos == 'true' && needs.resolve.outputs.apple_mode == 'hosted' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: macos-26
     defaults:
       run:
@@ -340,7 +472,7 @@ jobs:
 
   build-android:
     needs: [resolve, test]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build_android == 'true' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -497,7 +629,7 @@ jobs:
 
   build-ios:
     needs: [resolve, test]
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build_ios == 'true' && needs.resolve.outputs.apple_mode == 'hosted' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: macos-26
     defaults:
       run:
@@ -566,13 +698,180 @@ jobs:
           name: ios-build
           path: src/media_player-ios.ipa
 
+  # 接收私有仓本机 Mac Runner 并行构建的 Apple 产物：校验 SHA-256，将混淆符号直接写入私有 S3 后删除，仅向公开仓输出安装包 Artifact
+  collect-apple:
+    needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.apple_mode == 'external' && (needs.resolve.outputs.build_macos == 'true' || needs.resolve.outputs.build_ios == 'true') && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Wait for local Mac runner staging artifacts and verify SHA-256
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          BUILD_MACOS: ${{ needs.resolve.outputs.build_macos }}
+          BUILD_IOS: ${{ needs.resolve.outputs.build_ios }}
+          STAGE_REL_ID: ${{ needs.resolve.outputs.apple_stage_release_id }}
+          SOURCE_RUN_ID: ${{ needs.resolve.outputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage
+          ready_id=""
+          for attempt in $(seq 1 180); do
+            rel_json=$(gh api "repos/${SOURCE_REPO}/releases/${STAGE_REL_ID}" 2>/tmp/stage_err.txt || true)
+            if [[ -z "$rel_json" ]]; then
+              echo "::warning::Querying private staging release ${STAGE_REL_ID} failed (attempt ${attempt}): $(tr '\n' ' ' < /tmp/stage_err.txt)"
+              sleep 10
+              continue
+            fi
+            failed_id=$(printf '%s' "$rel_json" | jq -r '.assets[]? | select(.name == "apple-failed.json") | .id' | head -n 1)
+            if [[ -n "$failed_id" ]]; then
+              gh api -H "Accept: application/octet-stream" "repos/${SOURCE_REPO}/releases/assets/${failed_id}" > stage/apple-failed.json || true
+              echo "::error::Local Mac runner build failed: $(cat stage/apple-failed.json 2>/dev/null || echo unknown)"
+              exit 1
+            fi
+            ready_id=$(printf '%s' "$rel_json" | jq -r '.assets[]? | select(.name == "apple-ready.json") | .id' | head -n 1)
+            if [[ -n "$ready_id" ]]; then
+              printf '%s' "$rel_json" > /tmp/stage_release.json
+              echo "Detected apple-ready.json on attempt ${attempt}"
+              break
+            fi
+            if [[ -n "$SOURCE_RUN_ID" && $((attempt % 3)) -eq 0 ]]; then
+              run_state=$(gh api "repos/${SOURCE_REPO}/actions/runs/${SOURCE_RUN_ID}" --jq '"\(.status):\(.conclusion // "")"' 2>/dev/null || true)
+              if [[ "$run_state" == completed:* ]]; then
+                echo "::error::Source workflow run ${SOURCE_RUN_ID} ended (${run_state}) without apple-ready.json"
+                exit 1
+              fi
+            fi
+            echo "Waiting for local Mac runner artifacts (${attempt}/180)..."
+            sleep 10
+          done
+
+          if [[ -z "$ready_id" ]]; then
+            echo "::error::Timed out waiting for local Mac runner staging artifacts (release_id=${STAGE_REL_ID})"
+            exit 1
+          fi
+
+          gh api -H "Accept: application/octet-stream" "repos/${SOURCE_REPO}/releases/assets/${ready_id}" > stage/apple-ready.json
+          cat stage/apple-ready.json
+
+          python3 - /tmp/stage_release.json stage/apple-ready.json "$VERSION" "$BUILD_MACOS" "$BUILD_IOS" "$SOURCE_REPO" <<'PY'
+          import hashlib, json, os, subprocess, sys
+          rel = json.load(open(sys.argv[1], encoding="utf-8"))
+          ready = json.load(open(sys.argv[2], encoding="utf-8"))
+          ver, b_mac, b_ios, source_repo = sys.argv[3:7]
+          files = ready.get("files") or {}
+          required = []
+          if b_mac == "true":
+              required.extend([f"guanying-macos-{ver}.dmg", f"symbols-macos-{ver}.tgz"])
+          if b_ios == "true":
+              required.extend(["media_player-ios.ipa", f"symbols-ios-{ver}.tgz"])
+          missing = [f for f in required if f not in files]
+          if missing:
+              sys.exit(f"apple-ready.json missing required files: {', '.join(missing)}")
+          asset_map = {a["name"]: a["id"] for a in (rel.get("assets") or []) if isinstance(a, dict) and a.get("name") and a.get("id")}
+          for fname in required:
+              aid = asset_map.get(fname)
+              if not aid:
+                  sys.exit(f"Staging release missing asset {fname}")
+              dest = os.path.join("stage", fname)
+              with open(dest, "wb") as out_f:
+                  subprocess.run(
+                      ["gh", "api", "-H", "Accept: application/octet-stream", f"repos/{source_repo}/releases/assets/{aid}"],
+                      stdout=out_f,
+                      check=True,
+                  )
+              h = hashlib.sha256()
+              with open(dest, "rb") as fp:
+                  for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                      h.update(chunk)
+              actual = h.hexdigest()
+              expected = str(files[fname]).strip().lower()
+              if actual != expected:
+                  sys.exit(f"SHA-256 mismatch for {fname}: expected {expected}, got {actual}")
+              print(f"Verified {fname} ({os.path.getsize(dest)} bytes, sha256={actual[:16]}...)")
+          PY
+          rm -f stage/apple-ready.json
+
+      - name: Upload staged Apple symbols to private S3 and purge locally
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          CREATE_RELEASE: ${{ needs.resolve.outputs.create_release }}
+          RUN_ID: ${{ github.run_id }}
+          BUILD_MACOS: ${{ needs.resolve.outputs.build_macos }}
+          BUILD_IOS: ${{ needs.resolve.outputs.build_ios }}
+          SYMBOLS_S3_ENDPOINT: ${{ secrets.SYMBOLS_S3_ENDPOINT }}
+          SYMBOLS_S3_BUCKET: ${{ secrets.SYMBOLS_S3_BUCKET }}
+          AWS_DEFAULT_REGION: ${{ secrets.SYMBOLS_S3_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SYMBOLS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SYMBOLS_SECRET_ACCESS_KEY }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          set -euo pipefail
+          trap 'rm -f stage/symbols-*.tgz' EXIT
+          endpoint="${SYMBOLS_S3_ENDPOINT%/}"
+          [[ "$endpoint" == http*://* ]] || endpoint="https://$endpoint"
+
+          upload_sym() {
+            local plat="$1"
+            local archive="stage/symbols-${plat}-${VERSION}.tgz"
+            [[ -s "$archive" ]] || { echo "::error::Missing $archive"; exit 1; }
+            local key
+            if [[ "$CREATE_RELEASE" == "true" ]]; then
+              key="symbols/v${VERSION}/symbols-${plat}-${VERSION}.tgz"
+            else
+              key="symbols/dry-run/${RUN_ID}/symbols-${plat}-${VERSION}.tgz"
+            fi
+            aws s3api put-object --endpoint-url "$endpoint" --bucket "$SYMBOLS_S3_BUCKET" --key "$key" --body "$archive" --content-type "application/gzip" >/dev/null
+            echo "Uploaded $key ($(wc -c < "$archive" | tr -d ' ') bytes)"
+            rm -f "$archive"
+          }
+
+          if [[ "$BUILD_MACOS" == "true" ]]; then
+            upload_sym macos
+          fi
+          if [[ "$BUILD_IOS" == "true" ]]; then
+            upload_sym ios
+          fi
+
+      - name: Publish macOS artifact from local build
+        if: ${{ needs.resolve.outputs.build_macos == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: stage/guanying-macos-${{ needs.resolve.outputs.version }}.dmg
+
+      - name: Publish iOS artifact from local build
+        if: ${{ needs.resolve.outputs.build_ios == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build
+          path: stage/media_player-ios.ipa
+
   # 私钥只在这个需要人工批准的 job 中可用；签名格式见客户端 lib/core/security/update_signature.dart
   sign-updates:
-    needs: [resolve, build-windows, build-macos, build-android]
+    needs: [resolve, build-windows, build-macos, build-android, collect-apple]
+    if: >-
+      !cancelled() &&
+      needs.resolve.result == 'success' &&
+      needs.resolve.outputs.create_release == 'true' &&
+      needs.resolve.outputs.needs_signing == 'true' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.collect-apple.result == 'success' || needs.collect-apple.result == 'skipped') &&
+      (needs.resolve.outputs.build_windows != 'true' || needs.build-windows.result == 'success') &&
+      (needs.resolve.outputs.build_android != 'true' || needs.build-android.result == 'success') &&
+      (needs.resolve.outputs.build_macos != 'true' || needs.build-macos.result == 'success' || needs.collect-apple.result == 'success')
     runs-on: ubuntu-latest
     environment: release-signing
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
+      BUILD_WINDOWS: ${{ needs.resolve.outputs.build_windows }}
+      BUILD_MACOS: ${{ needs.resolve.outputs.build_macos }}
+      BUILD_ANDROID: ${{ needs.resolve.outputs.build_android }}
       UPDATE_SIGNING_KID: "2026a"
       UPDATE_PUBLIC_KEY: "x+9kC1ndqDSash26Fa77VCIYJIFhGMTzSj+1Fml8Vd0="
       SPARKLE_PUBLIC_KEY: "nJLLjodVxxzBMKY5iFzZxID2YJU/KvUxm6g2elAzAsU="
@@ -593,53 +892,74 @@ jobs:
           key="$RUNNER_TEMP/update.pem"
           sparkle="$RUNNER_TEMP/sparkle.pem"
           trap 'shred -u "$key" "$sparkle" 2>/dev/null || rm -f "$key" "$sparkle"' EXIT
-          for name in UPDATE_SIGNING_KEY SPARKLE_PRIVATE_KEY; do
-            [[ -n "${!name:-}" ]] || { echo "::error::$name secret is missing in environment release-signing"; exit 1; }
-          done
           pub() { openssl pkey -in "$1" -pubout -outform DER | tail -c 32 | base64 -w0; }
 
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
-          [[ "$(pub "$key")" == "$UPDATE_PUBLIC_KEY" ]] || { echo "::error::UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY"; exit 1; }
-          for f in "guanying-windows-${VERSION}-setup.exe" guanying-android-armeabi-v7a.apk guanying-android-arm64-v8a.apk; do
-            [[ -f "$f" ]] || { echo "::error::$f not found"; exit 1; }
-            sha=$(sha256sum "$f" | awk '{print $1}')
-            printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$sha" > "$RUNNER_TEMP/msg"
-            sig=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/msg" | base64 -w0)
-            printf '%s.%s\n' "$UPDATE_SIGNING_KID" "$sig" > "$f.sig"
-            echo "Signed $f"
-          done
-
-          seed_len=$(printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d | wc -c)
-          if [[ "$seed_len" != 32 ]]; then
-            echo "::error::SPARKLE_PRIVATE_KEY decodes to $seed_len bytes, expected a 32-byte Ed25519 seed (generate_keys -x)"
-            exit 1
+          SIG_FILES=()
+          if [[ "$BUILD_WINDOWS" == "true" ]]; then
+            SIG_FILES+=("guanying-windows-${VERSION}-setup.exe")
           fi
-          { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d; } \
-            | openssl pkey -inform DER -out "$sparkle"
-          [[ "$(pub "$sparkle")" == "$SPARKLE_PUBLIC_KEY" ]] || { echo "::error::SPARKLE_PRIVATE_KEY does not match SUPublicEDKey"; exit 1; }
-          dmg="guanying-macos-${VERSION}.dmg"
-          [[ -f "$dmg" ]] || { echo "::error::$dmg not found"; exit 1; }
-          sig=$(openssl pkeyutl -sign -inkey "$sparkle" -rawin -in "$dmg" | base64 -w0)
-          printf 'sparkle:edSignature="%s" length="%s"\n' "$sig" "$(stat -c%s "$dmg")" > sparkle_signature.txt
-          cat sparkle_signature.txt
+          if [[ "$BUILD_ANDROID" == "true" ]]; then
+            SIG_FILES+=("guanying-android-armeabi-v7a.apk" "guanying-android-arm64-v8a.apk")
+          fi
+
+          if (( ${#SIG_FILES[@]} > 0 )); then
+            [[ -n "${UPDATE_SIGNING_KEY:-}" ]] || { echo "::error::UPDATE_SIGNING_KEY secret is missing in environment release-signing"; exit 1; }
+            printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+            [[ "$(pub "$key")" == "$UPDATE_PUBLIC_KEY" ]] || { echo "::error::UPDATE_SIGNING_KEY does not match UPDATE_PUBLIC_KEY"; exit 1; }
+            for f in "${SIG_FILES[@]}"; do
+              [[ -f "$f" ]] || { echo "::error::$f not found"; exit 1; }
+              sha=$(sha256sum "$f" | awk '{print $1}')
+              printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$sha" > "$RUNNER_TEMP/msg"
+              sig=$(openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/msg" | base64 -w0)
+              printf '%s.%s\n' "$UPDATE_SIGNING_KID" "$sig" > "$f.sig"
+              echo "Signed $f"
+            done
+          fi
+
+          if [[ "$BUILD_MACOS" == "true" ]]; then
+            [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]] || { echo "::error::SPARKLE_PRIVATE_KEY secret is missing in environment release-signing"; exit 1; }
+            seed_len=$(printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d | wc -c)
+            if [[ "$seed_len" != 32 ]]; then
+              echo "::error::SPARKLE_PRIVATE_KEY decodes to $seed_len bytes, expected a 32-byte Ed25519 seed (generate_keys -x)"
+              exit 1
+            fi
+            { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d; } \
+              | openssl pkey -inform DER -out "$sparkle"
+            [[ "$(pub "$sparkle")" == "$SPARKLE_PUBLIC_KEY" ]] || { echo "::error::SPARKLE_PRIVATE_KEY does not match SUPublicEDKey"; exit 1; }
+            dmg="guanying-macos-${VERSION}.dmg"
+            [[ -f "$dmg" ]] || { echo "::error::$dmg not found"; exit 1; }
+            sig=$(openssl pkeyutl -sign -inkey "$sparkle" -rawin -in "$dmg" | base64 -w0)
+            printf 'sparkle:edSignature="%s" length="%s"\n' "$sig" "$(stat -c%s "$dmg")" > sparkle_signature.txt
+            cat sparkle_signature.txt
+          fi
       - name: Verify signatures with pinned public keys
         working-directory: artifacts
         run: |
           set -euo pipefail
           pubpem() { { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$1" | base64 -d; } | openssl pkey -pubin -inform DER -out "$2"; }
-          pubpem "$UPDATE_PUBLIC_KEY" "$RUNNER_TEMP/update_pub.pem"
-          pubpem "$SPARKLE_PUBLIC_KEY" "$RUNNER_TEMP/sparkle_pub.pem"
-          [[ $(ls *.sig 2>/dev/null | wc -l) -eq 3 ]] || { echo "::error::expected 3 .sig files"; exit 1; }
-          for s in *.sig; do
-            f="${s%.sig}"
-            content=$(tr -d '[:space:]' < "$s")
-            [[ "${content%%.*}" == "$UPDATE_SIGNING_KID" ]] || { echo "::error::$s has unexpected kid"; exit 1; }
-            printf '%s' "${content#*.}" | base64 -d > "$RUNNER_TEMP/sig.bin"
-            printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$(sha256sum "$f" | awk '{print $1}')" > "$RUNNER_TEMP/msg"
-            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update_pub.pem" -rawin -in "$RUNNER_TEMP/msg" -sigfile "$RUNNER_TEMP/sig.bin"
-          done
-          grep -o 'sparkle:edSignature="[^"]*"' sparkle_signature.txt | sed 's/sparkle:edSignature="//;s/"//' | base64 -d > "$RUNNER_TEMP/sparkle.bin"
-          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/sparkle_pub.pem" -rawin -in "guanying-macos-${VERSION}.dmg" -sigfile "$RUNNER_TEMP/sparkle.bin"
+          expected_sigs=0
+          [[ "$BUILD_WINDOWS" == "true" ]] && expected_sigs=$((expected_sigs + 1))
+          [[ "$BUILD_ANDROID" == "true" ]] && expected_sigs=$((expected_sigs + 2))
+
+          if (( expected_sigs > 0 )); then
+            pubpem "$UPDATE_PUBLIC_KEY" "$RUNNER_TEMP/update_pub.pem"
+            actual_sigs=$(ls *.sig 2>/dev/null | wc -l)
+            [[ "$actual_sigs" -eq "$expected_sigs" ]] || { echo "::error::expected ${expected_sigs} .sig files, got ${actual_sigs}"; exit 1; }
+            for s in *.sig; do
+              f="${s%.sig}"
+              content=$(tr -d '[:space:]' < "$s")
+              [[ "${content%%.*}" == "$UPDATE_SIGNING_KID" ]] || { echo "::error::$s has unexpected kid"; exit 1; }
+              printf '%s' "${content#*.}" | base64 -d > "$RUNNER_TEMP/sig.bin"
+              printf 'guanying-update-v1\n%s\n%s\n%s\n%s' "$UPDATE_SIGNING_KID" "$f" "$VERSION" "$(sha256sum "$f" | awk '{print $1}')" > "$RUNNER_TEMP/msg"
+              openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update_pub.pem" -rawin -in "$RUNNER_TEMP/msg" -sigfile "$RUNNER_TEMP/sig.bin"
+            done
+          fi
+
+          if [[ "$BUILD_MACOS" == "true" ]]; then
+            pubpem "$SPARKLE_PUBLIC_KEY" "$RUNNER_TEMP/sparkle_pub.pem"
+            grep -o 'sparkle:edSignature="[^"]*"' sparkle_signature.txt | sed 's/sparkle:edSignature="//;s/"//' | base64 -d > "$RUNNER_TEMP/sparkle.bin"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/sparkle_pub.pem" -rawin -in "guanying-macos-${VERSION}.dmg" -sigfile "$RUNNER_TEMP/sparkle.bin"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: signatures
@@ -648,8 +968,22 @@ jobs:
             artifacts/sparkle_signature.txt
 
   release:
-    needs: [resolve, build-windows, build-macos, build-android, build-ios, sign-updates]
-    if: needs.resolve.outputs.create_release == 'true'
+    needs: [resolve, build-windows, build-macos, build-android, build-ios, collect-apple, sign-updates]
+    if: >-
+      !cancelled() &&
+      needs.resolve.result == 'success' &&
+      needs.resolve.outputs.create_release == 'true' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.build-ios.result == 'success' || needs.build-ios.result == 'skipped') &&
+      (needs.collect-apple.result == 'success' || needs.collect-apple.result == 'skipped') &&
+      (needs.sign-updates.result == 'success' || needs.sign-updates.result == 'skipped') &&
+      (needs.resolve.outputs.build_windows != 'true' || needs.build-windows.result == 'success') &&
+      (needs.resolve.outputs.build_android != 'true' || needs.build-android.result == 'success') &&
+      (needs.resolve.outputs.build_macos != 'true' || needs.build-macos.result == 'success' || needs.collect-apple.result == 'success') &&
+      (needs.resolve.outputs.build_ios != 'true' || needs.build-ios.result == 'success' || needs.collect-apple.result == 'success') &&
+      (needs.resolve.outputs.needs_signing != 'true' || needs.sign-updates.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -670,6 +1004,23 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Carry forward unchanged platform assets from previous release
+        if: ${{ needs.resolve.outputs.is_partial == 'true' && needs.resolve.outputs.carry_files != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ needs.resolve.outputs.prev_tag }}
+          CARRY_FILES: ${{ needs.resolve.outputs.carry_files }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a files <<< "$CARRY_FILES"
+          for f in "${files[@]}"; do
+            [[ -n "$f" ]] || continue
+            echo "Carrying forward ${f} from ${PREV_TAG}..."
+            gh release download "$PREV_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir artifacts --clobber
+            [[ -s "artifacts/$f" ]] || { echo "::error::Failed to carry forward $f from $PREV_TAG"; exit 1; }
+          done
+
       - name: Build Changelog
         id: build_changelog
         env:
@@ -709,23 +1060,32 @@ jobs:
             cat /tmp/changelog.md
             echo "__CHANGELOG_EOF__"
           } >> "$GITHUB_OUTPUT"
-      - name: Generate appcast.xml
+
+      - name: Generate appcast.xml, checksums, and platforms.json
+        id: metadata
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PLATFORMS_CSV: ${{ needs.resolve.outputs.platforms }}
+          VER_WIN: ${{ needs.resolve.outputs.ver_windows }}
+          VER_MAC: ${{ needs.resolve.outputs.ver_macos }}
+          VER_AND: ${{ needs.resolve.outputs.ver_android }}
+          VER_IOS: ${{ needs.resolve.outputs.ver_ios }}
         run: |
-          VERSION="${{ needs.resolve.outputs.version }}"
-          REPO="${{ github.repository }}"
+          set -euo pipefail
+          REPO="${GITHUB_REPOSITORY}"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "published_at=${PUBLISHED_AT}" >> "$GITHUB_OUTPUT"
 
-          # Windows EXE info
-          EXE_URL="https://github.com/${REPO}/releases/download/v${VERSION}/guanying-windows-${VERSION}-setup.exe"
-          EXE_SIZE=$(stat -c%s "artifacts/guanying-windows-${VERSION}-setup.exe" 2>/dev/null || echo "0")
+          EXE_URL="https://github.com/${REPO}/releases/download/${TAG}/guanying-windows-${VER_WIN}-setup.exe"
+          EXE_SIZE=$(stat -c%s "artifacts/guanying-windows-${VER_WIN}-setup.exe" 2>/dev/null || echo "0")
 
-          # macOS DMG info
-          DMG_URL="https://github.com/${REPO}/releases/download/v${VERSION}/guanying-macos-${VERSION}.dmg"
-          DMG_SIZE=$(stat -c%s "artifacts/guanying-macos-${VERSION}.dmg" 2>/dev/null || echo "0")
+          DMG_URL="https://github.com/${REPO}/releases/download/${TAG}/guanying-macos-${VER_MAC}.dmg"
+          DMG_SIZE=$(stat -c%s "artifacts/guanying-macos-${VER_MAC}.dmg" 2>/dev/null || echo "0")
 
-          # Parse Sparkle EdDSA signature
-          SPARKLE_SIG=$(cat artifacts/sparkle_signature.txt | grep -o 'sparkle:edSignature="[^"]*"' | sed 's/sparkle:edSignature="//;s/"//')
-          DMG_LENGTH=$(cat artifacts/sparkle_signature.txt | grep -o 'length="[^"]*"' | sed 's/length="//;s/"//')
-          if [ -n "$DMG_LENGTH" ]; then
+          SPARKLE_SIG=$(grep -o 'sparkle:edSignature="[^"]*"' artifacts/sparkle_signature.txt | sed 's/sparkle:edSignature="//;s/"//')
+          DMG_LENGTH=$(grep -o 'length="[^"]*"' artifacts/sparkle_signature.txt | sed 's/length="//;s/"//')
+          if [[ -n "$DMG_LENGTH" ]]; then
             DMG_SIZE="$DMG_LENGTH"
           fi
 
@@ -737,27 +1097,27 @@ jobs:
               <description>观影应用更新</description>
               <language>zh-CN</language>
               <item>
-                <title>版本 ${VERSION}</title>
-                <sparkle:version>${VERSION}</sparkle:version>
-                <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <title>版本 ${VER_MAC}</title>
+                <sparkle:version>${VER_MAC}</sparkle:version>
+                <sparkle:shortVersionString>${VER_MAC}</sparkle:shortVersionString>
                 <pubDate>$(date -R)</pubDate>
                 <enclosure
                   url="${DMG_URL}"
-                  sparkle:version="${VERSION}"
-                  sparkle:shortVersionString="${VERSION}"
+                  sparkle:version="${VER_MAC}"
+                  sparkle:shortVersionString="${VER_MAC}"
                   sparkle:edSignature="${SPARKLE_SIG}"
                   length="${DMG_SIZE}"
                   type="application/x-apple-diskimage"
                   sparkle:os="macos"/>
               </item>
               <item>
-                <title>版本 ${VERSION}</title>
-                <sparkle:version>${VERSION}</sparkle:version>
-                <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <title>版本 ${VER_WIN}</title>
+                <sparkle:version>${VER_WIN}</sparkle:version>
+                <sparkle:shortVersionString>${VER_WIN}</sparkle:shortVersionString>
                 <pubDate>$(date -R)</pubDate>
                 <enclosure
                   url="${EXE_URL}"
-                  sparkle:version="${VERSION}"
+                  sparkle:version="${VER_WIN}"
                   sparkle:os="windows"
                   length="${EXE_SIZE}"
                   type="application/octet-stream"/>
@@ -765,31 +1125,60 @@ jobs:
             </channel>
           </rss>
           EOF
-      - name: Generate checksums
-        run: |
-          cd artifacts
-          for file in *.exe *.dmg *.apk *.ipa *.zip; do
-            if [ -f "$file" ]; then
-              sha256sum "$file" | awk '{print $1}' > "${file}.sha256"
-            fi
-          done
+
+          (
+            cd artifacts
+            for file in *.exe *.dmg *.apk *.ipa *.zip; do
+              if [[ -f "$file" && ! -f "${file}.sha256" ]]; then
+                sha256sum "$file" | awk '{print $1}' > "${file}.sha256"
+              fi
+            done
+          )
+
+          python3 - "$VERSION" "$TAG" "$PUBLISHED_AT" "$PLATFORMS_CSV" "$VER_WIN" "$VER_MAC" "$VER_AND" "$VER_IOS" > artifacts/platforms.json <<'PY'
+          import json, sys
+          ver, tag, pub_at, plats_csv, v_win, v_mac, v_and, v_ios = sys.argv[1:9]
+          updated = [p.strip().lower() for p in plats_csv.split(",") if p.strip()]
+          obj = {
+              "version": ver,
+              "tag_name": tag,
+              "published_at": pub_at,
+              "updated_platforms": updated,
+              "platforms": {
+                  "windows": v_win,
+                  "macos": v_mac,
+                  "android": v_and,
+                  "ios": v_ios,
+              },
+          }
+          print(json.dumps(obj, ensure_ascii=False, indent=2))
+          PY
+          cat artifacts/platforms.json
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           files: artifacts/*
           body: ${{ steps.build_changelog.outputs.changelog }}
+
       - name: Sync client version to versions.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.resolve.outputs.version }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          PUBLISHED_AT: ${{ steps.metadata.outputs.published_at }}
+          PLATFORMS_CSV: ${{ needs.resolve.outputs.platforms }}
+          VER_WIN: ${{ needs.resolve.outputs.ver_windows }}
+          VER_MAC: ${{ needs.resolve.outputs.ver_macos }}
+          VER_AND: ${{ needs.resolve.outputs.ver_android }}
+          VER_IOS: ${{ needs.resolve.outputs.ver_ios }}
         run: |
           set -euo pipefail
           SCRIPT="src/scripts/build_changelog.py"
           if [[ ! -f "$SCRIPT" ]]; then
             SCRIPT="rel_repo/.github/scripts/build_changelog.py"
           fi
-          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          PLAT_VERS_JSON=$(printf '{"windows":"%s","macos":"%s","android":"%s","ios":"%s"}' "$VER_WIN" "$VER_MAC" "$VER_AND" "$VER_IOS")
           synced=0
           for attempt in 1 2 3; do
             rm -f /tmp/remote_versions.json /tmp/manifest.json /tmp/put_payload.json /tmp/put_err.txt
@@ -825,6 +1214,8 @@ jobs:
               --version "$VERSION" \
               --tag "$TAG" \
               --published-at "$PUBLISHED_AT" \
+              --platforms "$PLATFORMS_CSV" \
+              --platform-versions-json "$PLAT_VERS_JSON" \
               --changelog "@/tmp/changelog.md"
             python3 - /tmp/manifest.json /tmp/put_payload.json "$VERSION" "$SHA" <<'PY'
           import base64, json, sys
