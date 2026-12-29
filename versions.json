@@ -122,12 +122,18 @@
     ]
   },
   "server": {
-    "version": "1.0.92",
-    "tag_name": "v1.0.92",
-    "published_at": "2026-12-28T12:17:26Z",
-    "image": "zhaohaitang/media-server:1.0.92",
-    "changelog": "## 新增功能\n\n- 支持驱动表单字段 show_when 条件显隐并优化 WebDAV 代理策略配置\n- 支持综艺分期上下篇与衍生源智能刮削对齐及分片弹幕隔离匹配\n- 支持片单四宫格封面聚合与批量标已看历史折叠排序\n- 新增批量标记已看、影人作品检索、多维筛选、收藏片单与系列合集",
+    "version": "1.0.93",
+    "tag_name": "v1.0.93",
+    "published_at": "2026-12-29T14:29:41Z",
+    "image": "zhaohaitang/media-server:1.0.93",
+    "changelog": "## 问题修复\n\n- 支持 TMDB 英文与复合类型中文化兜底及多别名类型检索\n- 升级剧集与分季 aggregate_credits 演职员刮削并完善回退保护\n- 完善多衍生综艺刮削归位与茎哈希弹幕隔离并补充176文件回归测试",
     "history": [
+      {
+        "version": "1.0.93",
+        "tag_name": "v1.0.93",
+        "published_at": "2026-12-29T14:29:41Z",
+        "changelog": "## 问题修复\n\n- 支持 TMDB 英文与复合类型中文化兜底及多别名类型检索\n- 升级剧集与分季 aggregate_credits 演职员刮削并完善回退保护\n- 完善多衍生综艺刮削归位与茎哈希弹幕隔离并补充176文件回归测试"
+      },
       {
         "version": "1.0.92",
         "tag_name": "v1.0.92",
