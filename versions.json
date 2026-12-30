@@ -323,12 +323,18 @@
     ]
   },
   "license_lite": {
-    "version": "1.0.6",
-    "tag_name": "v1.0.6",
-    "commit": "2f3e029",
-    "published_at": "2026-12-21T07:22:17Z",
-    "changelog": "## 新增功能\n\n- 支持跨版本更新日志聚合展示并同步发版清单历史脚本",
+    "version": "1.0.7",
+    "tag_name": "v1.0.7",
+    "commit": "a6bc08c",
+    "published_at": "2026-12-30T04:59:35Z",
+    "changelog": "## 新增功能\n\n- 新增多平台影评共享缓存接口、MDBList 动态 Key 池与管理台弹窗",
     "history": [
+      {
+        "version": "1.0.7",
+        "tag_name": "v1.0.7",
+        "published_at": "2026-12-30T04:59:35Z",
+        "changelog": "## 新增功能\n\n- 新增多平台影评共享缓存接口、MDBList 动态 Key 池与管理台弹窗"
+      },
       {
         "version": "1.0.6",
         "tag_name": "v1.0.6",
