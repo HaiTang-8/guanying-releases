@@ -1,16 +1,28 @@
 {
   "client": {
-    "version": "1.0.191",
-    "tag_name": "v1.0.191",
-    "published_at": "2026-12-30T10:18:17Z",
+    "version": "1.0.192",
+    "tag_name": "v1.0.192",
+    "published_at": "2026-12-30T12:35:15Z",
     "platforms": {
-      "windows": "1.0.191",
-      "macos": "1.0.191",
-      "android": "1.0.191",
-      "ios": "1.0.191"
+      "windows": "1.0.192",
+      "macos": "1.0.192",
+      "android": "1.0.192",
+      "ios": "1.0.192"
     },
-    "changelog": "## 新增功能\n\n- 优化频道跨页横滑视口动画与移动端播放器进退场横竖屏过渡\n\n## 问题修复\n\n- 修复单流断点续传进度一致性与观看进度及媒体库状态联动\n\n## 性能优化\n\n- 完成全链路流畅度、液态玻璃自适应预算与后台线程卸载优化",
+    "changelog": "## 其他更新\n\n- 常规体验优化与问题修复",
     "history": [
+      {
+        "version": "1.0.192",
+        "tag_name": "v1.0.192",
+        "published_at": "2026-12-30T12:35:15Z",
+        "changelog": "## 其他更新\n\n- 常规体验优化与问题修复",
+        "platforms": [
+          "windows",
+          "macos",
+          "android",
+          "ios"
+        ]
+      },
       {
         "version": "1.0.191",
         "tag_name": "v1.0.191",
