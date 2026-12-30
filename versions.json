@@ -146,12 +146,18 @@
     ]
   },
   "server": {
-    "version": "1.0.93",
-    "tag_name": "v1.0.93",
-    "published_at": "2026-12-29T14:29:41Z",
-    "image": "zhaohaitang/media-server:1.0.93",
-    "changelog": "## 问题修复\n\n- 支持 TMDB 英文与复合类型中文化兜底及多别名类型检索\n- 升级剧集与分季 aggregate_credits 演职员刮削并完善回退保护\n- 完善多衍生综艺刮削归位与茎哈希弹幕隔离并补充176文件回归测试",
+    "version": "1.0.94",
+    "tag_name": "v1.0.94",
+    "published_at": "2026-12-30T05:28:30Z",
+    "image": "zhaohaitang/media-server:1.0.94",
+    "changelog": "## 新增功能\n\n- 新增双路二级缓存多平台影评聚合服务、三路 Pro 门控与刮削配置项",
     "history": [
+      {
+        "version": "1.0.94",
+        "tag_name": "v1.0.94",
+        "published_at": "2026-12-30T05:28:30Z",
+        "changelog": "## 新增功能\n\n- 新增双路二级缓存多平台影评聚合服务、三路 Pro 门控与刮削配置项"
+      },
       {
         "version": "1.0.93",
         "tag_name": "v1.0.93",
